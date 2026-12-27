@@ -131,6 +131,13 @@ class DerivedFromTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("names a registry_url, so it needs a sha256 digest", result.stdout)
 
+    def test_a_ref_that_ends_in_a_newline_is_not_a_ref(self):
+        """Python's $ also matches before a final newline; the section 2.1 grammar does not."""
+        self.edit_edge(FORK, to="engineering/skill/pr-review@1.2.0\n")
+        result = self.check("--fix")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("is not a valid ref", result.stdout)
+
     def test_source_is_of_the_same_kind(self):
         self.edit_edge(FORK, to="engineering/agent/reviewer@0.3.0")
         result = self.check("--fix")
