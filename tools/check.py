@@ -482,7 +482,7 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
             if sources > 1:
                 rep.error(f"{label}@{v}: carries {sources} derived_from edges; a version has at most one source")
 
-        for child in name_dir.iterdir():
+        for child in sorted(name_dir.iterdir()):
             if child.is_dir() and child.name not in listed:
                 rep.error(f"{label}: directory {child.name} exists but is not listed in versions.json")
 
@@ -521,8 +521,9 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
             if "catalog_digest" in idx and idx["catalog_digest"] != le.get("catalog_digest"):
                 rep.error(f"index.json: {label} catalog_digest disagrees with versions.json")
 
-    for key in set(index_entries) - seen_keys:
-        rep.error(f"index.json: entry {'/'.join(map(str, key))} has no versions.json")
+    for key in index_entries:  # in index.json order; a set would change it from run to run
+        if key not in seen_keys:
+            rep.error(f"index.json: entry {'/'.join(map(str, key))} has no versions.json")
 
     for src, to, rel in pending_refs:
         if to not in known_versions:
