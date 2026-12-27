@@ -11,6 +11,7 @@ url, is checked against its digest.
 
     python3 tools/check.py examples/acme-registry
     python3 tools/check.py examples/acme-registry --print-digests
+    python3 tools/check.py examples/acme-registry --json   # findings for CI and editors
     python3 tools/check.py examples/acme-registry --fix   # authoring aid: write digests in place
 
 --fix is an authoring aid for the worked example. In a repository root an
@@ -18,6 +19,8 @@ indexer (`aireg registry index`) writes versions.json and index.json.
 --partial accepts a folder that holds only some of the versions its
 versions.json lists, which is what a client's on-demand copy of an HTTPS root
 looks like.
+--json prints the findings as one JSON document in place of the lines above;
+CONTRIBUTING.md describes it.
 """
 from __future__ import annotations
 
@@ -54,15 +57,29 @@ SUPPORTED_FORMAT = 1
 
 
 class Report:
+    """Findings in the order the checks made them. A file is relative to the root,
+    and a rule is the file spec section the finding rests on, or None for a check
+    the spec does not state."""
+
     def __init__(self) -> None:
-        self.errors: list[str] = []
-        self.warnings: list[str] = []
+        self.findings: list[dict] = []
 
-    def error(self, msg: str) -> None:
-        self.errors.append(msg)
+    def _add(self, severity: str, msg: str, file: str, rule: str | None) -> None:
+        self.findings.append({"severity": severity, "rule": rule, "file": file, "message": msg})
 
-    def warn(self, msg: str) -> None:
-        self.warnings.append(msg)
+    def error(self, msg: str, file: str, rule: str | None) -> None:
+        self._add("error", msg, file, rule)
+
+    def warn(self, msg: str, file: str, rule: str | None) -> None:
+        self._add("warning", msg, file, rule)
+
+    @property
+    def errors(self) -> list[str]:
+        return [found["message"] for found in self.findings if found["severity"] == "error"]
+
+    @property
+    def warnings(self) -> list[str]:
+        return [found["message"] for found in self.findings if found["severity"] == "warning"]
 
 
 def _utf16_order(key: str) -> tuple[int, ...]:
@@ -135,16 +152,17 @@ def catalog_digest(content: str, status: str, yanked: bool, envelope: dict) -> s
     return digest_of(canonical(state))
 
 
-def load_json(path: Path, rep: Report):
+def load_json(path: Path, rep: Report, file: str, rule: str):
+    """file and rule place a finding about this document, as Report describes."""
     try:
         with path.open("rb") as f:
             return json.load(f)
     except FileNotFoundError:
-        rep.error(f"{path}: missing")
+        rep.error(f"{path}: missing", file, rule)
     except json.JSONDecodeError as e:
-        rep.error(f"{path}: invalid JSON: {e}")
+        rep.error(f"{path}: invalid JSON: {e}", file, rule)
     except RecursionError:
-        rep.error(f"{path}: nested too deeply to read")
+        rep.error(f"{path}: nested too deeply to read", file, rule)
     return None
 
 
@@ -165,7 +183,10 @@ def inside(root: Path, target: Path) -> bool:
 def write_json(root: Path, path: Path, obj, rep: Report) -> None:
     """Every --fix write goes through here, so a link cannot redirect a repair."""
     if not inside(root, path):
-        rep.error(f"{path.relative_to(root)}: not rewritten; it is a symlink, sits under one, or lies outside the root")
+        rep.error(
+            f"{path.relative_to(root)}: not rewritten; it is a symlink, sits under one, or lies outside the root",
+            path.relative_to(root).as_posix(), "11",
+        )
         return
     path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -256,72 +277,82 @@ def check_kind_manifests(root: Path, registry: dict, rep: Report) -> None:
             continue
         local = root / url
         if not inside(root, local) or not local.is_file():
-            rep.error(f"registry.json: kinds[{entry.get('name')!r}] manifest_url {url!r} does not resolve inside the root")
+            rep.error(
+                f"registry.json: kinds[{entry.get('name')!r}] manifest_url {url!r} does not resolve inside the root",
+                "registry.json", "11",
+            )
             continue
         reference = reference_dir / local.name
         if reference.is_file() and local.read_bytes() != reference.read_bytes():
-            rep.error(f"{url}: differs from spec/schemas/kinds/{local.name}; the root's copy has drifted")
+            rep.error(f"{url}: differs from spec/schemas/kinds/{local.name}; the root's copy has drifted", url, None)
     # Another project's schemas a manifest refers to, served beside it under vendor/.
     vendored = root / "kinds" / "vendor"
     if vendored.is_dir() and inside(root, vendored):
         for local in sorted(path for path in vendored.rglob("*") if path.is_file()):
             relative = local.relative_to(root / "kinds").as_posix()
             if not inside(root, local):
-                rep.error(f"kinds/{relative}: is a symlink or sits under one; not read")
+                rep.error(f"kinds/{relative}: is a symlink or sits under one; not read", f"kinds/{relative}", "11")
                 continue
             reference = reference_dir / relative
             if reference.is_file() and local.read_bytes() != reference.read_bytes():
-                rep.error(f"kinds/{relative}: differs from spec/schemas/kinds/{relative}; the root's copy has drifted")
+                rep.error(
+                    f"kinds/{relative}: differs from spec/schemas/kinds/{relative}; the root's copy has drifted",
+                    f"kinds/{relative}", None,
+                )
 
 
 def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, partial: bool = False) -> None:
-    registry = load_json(root / "registry.json", rep)
+    registry = load_json(root / "registry.json", rep, "registry.json", "3.1")
     if registry is None:
         return
     if registry.get("kind", "registry") != "registry":
-        rep.error(f"registry.json: kind is {registry.get('kind')!r}; this is not a registry root (a host document lists roots; point at one of them)")
+        rep.error(
+            f"registry.json: kind is {registry.get('kind')!r}; this is not a registry root"
+            " (a host document lists roots; point at one of them)",
+            "registry.json", "3.1",
+        )
         return
     fv = registry.get("format_version")
     if fv != SUPPORTED_FORMAT:
-        rep.error(f"registry.json: format_version {fv!r}; this checker implements {SUPPORTED_FORMAT}")
+        rep.error(f"registry.json: format_version {fv!r}; this checker implements {SUPPORTED_FORMAT}", "registry.json", "3.1")
         return
     caps = registry.get("capabilities", [])
     if "files" not in set(caps):
-        rep.error("registry.json: capabilities must include 'files'")
+        rep.error("registry.json: capabilities must include 'files'", "registry.json", "3.1")
     blob_template = registry.get("blob_url", "blobs/sha256/{digest}")
     if "{digest}" not in blob_template:
-        rep.error("registry.json: blob_url must contain {digest}")
+        rep.error("registry.json: blob_url must contain {digest}", "registry.json", "3.1")
     elif "://" not in blob_template and not safe_path(blob_template.replace("{digest}", "0")):
-        rep.error("registry.json: a relative blob_url must stay inside the root")
+        rep.error("registry.json: a relative blob_url must stay inside the root", "registry.json", "11")
         blob_template = "://"  # nothing is read through it
 
     check_kind_manifests(root, registry, rep)
 
     index = None
     if inside(root, root / "index.json"):
-        index = load_json(root / "index.json", rep)
+        index = load_json(root / "index.json", rep, "index.json", "3.2")
     else:
-        rep.error("index.json: is a symlink; not read")
+        rep.error("index.json: is a symlink; not read", "index.json", "11")
     index_entries: dict[tuple[str, str, str], dict] = {}
     if index is not None:
         for e in index.get("entries", []):
             key = (e.get("namespace"), e.get("kind"), e.get("name"))
             if key in index_entries:
-                rep.error(f"index.json: duplicate entry {'/'.join(map(str, key))}")
+                rep.error(f"index.json: duplicate entry {'/'.join(map(str, key))}", "index.json", "3.2")
             index_entries[key] = e
 
     known_versions: set[str] = set()
     content_digests: dict[str, str] = {}
     seen_keys: set[tuple[str, str, str]] = set()
-    pending_refs: list[tuple[str, str, dict]] = []
+    pending_refs: list[tuple[str, str, dict, str]] = []
 
     for stray in sorted(root.glob("*/*/*/versions.json")):
-        rep.error(f"{stray.relative_to(root)}: namespaces must live under artifacts/ in format 1")
+        rep.error(f"{stray.relative_to(root)}: namespaces must live under artifacts/ in format 1", stray.relative_to(root).as_posix(), "2")
     artifacts = root / "artifacts"
     if artifacts.is_symlink():
-        rep.error("artifacts/ is a symlink; not read")
+        rep.error("artifacts/ is a symlink; not read", "artifacts", "11")
     elif not artifacts.is_dir() and index_entries:
-        rep.error("artifacts/ is missing but index.json has entries")
+        rep.error("artifacts/ is missing but index.json has entries", "index.json", "3.2")
 
     for vpath in sorted(artifacts.glob("*/*/*/versions.json")) if inside(root, artifacts) and artifacts.is_dir() else []:
         name_dir = vpath.parent
@@ -329,55 +360,57 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
         key = (ns, kind, name)
         seen_keys.add(key)
         label = f"{ns}/{kind}/{name}"
+        vfile = vpath.relative_to(root).as_posix()
         # The glob follows links, so a linked folder or file is refused before it is read.
         if not inside(root, vpath):
-            rep.error(f"{label}: versions.json is a symlink or sits under one; not read")
+            rep.error(f"{label}: versions.json is a symlink or sits under one; not read", vfile, "11")
             continue
         if not NAMESPACE_RE.match(ns):
-            rep.error(f"{label}: namespace violates grammar")
+            rep.error(f"{label}: namespace violates grammar", vfile, "2.1")
         if not KIND_RE.match(kind):
-            rep.error(f"{label}: kind violates grammar")
+            rep.error(f"{label}: kind violates grammar", vfile, "2.1")
         if not NAME_RE.match(name):
-            rep.error(f"{label}: name violates grammar")
+            rep.error(f"{label}: name violates grammar", vfile, "2.1")
         for segment in (ns, kind, name):
             if DEVICE_RE.match(segment):
-                rep.error(f"{label}: {segment!r} is a device name on Windows")
+                rep.error(f"{label}: {segment!r} is a device name on Windows", vfile, "2.1")
 
-        vdoc = load_json(vpath, rep)
+        vdoc = load_json(vpath, rep, vfile, "3.3")
         if vdoc is None:
             continue
         for field, expected in (("namespace", ns), ("kind", kind), ("name", name)):
             if vdoc.get(field) != expected:
-                rep.error(f"{vpath}: {field} is {vdoc.get(field)!r}, path says {expected!r}")
+                rep.error(f"{vpath}: {field} is {vdoc.get(field)!r}, path says {expected!r}", vfile, "3.3")
 
         listed: dict[str, dict] = {}
         for entry in vdoc.get("versions", []):
             v = entry.get("version")
             if not isinstance(v, str) or not VERSION_RE.match(v) or v == "latest":
-                rep.error(f"{label}: version {v!r} violates grammar")
+                rep.error(f"{label}: version {v!r} violates grammar", vfile, "2.1")
                 continue
             if DEVICE_RE.match(v):
-                rep.error(f"{label}: version {v!r} is a device name on Windows")
+                rep.error(f"{label}: version {v!r} is a device name on Windows", vfile, "2.1")
             if v in listed:
-                rep.error(f"{label}: version {v} listed twice")
+                rep.error(f"{label}: version {v} listed twice", vfile, "3.3")
             listed[v] = entry
             if entry.get("status") not in STATUSES:
-                rep.error(f"{label}@{v}: status {entry.get('status')!r} not in lifecycle")
+                rep.error(f"{label}@{v}: status {entry.get('status')!r} not in lifecycle", vfile, "3.3")
             if not isinstance(entry.get("yanked"), bool):
-                rep.error(f"{label}@{v}: yanked must be a boolean")
+                rep.error(f"{label}@{v}: yanked must be a boolean", vfile, "3.3")
 
             vdir = name_dir / v
+            efile = (vdir / "artifact.json").relative_to(root).as_posix()
             if not inside(root, vdir / "artifact.json"):
-                rep.error(f"{label}@{v}: artifact.json is a symlink or sits under one; not read")
+                rep.error(f"{label}@{v}: artifact.json is a symlink or sits under one; not read", efile, "11")
                 continue
             if not vdir.is_dir():
                 if partial:
-                    rep.warn(f"{label}@{v}: not present locally (partial copy)")
+                    rep.warn(f"{label}@{v}: not present locally (partial copy)", vfile, "2")
                 else:
-                    rep.error(f"{label}@{v}: directory missing")
+                    rep.error(f"{label}@{v}: directory missing", vfile, "2")
                 continue
             known_versions.add(f"{label}@{v}")
-            env = load_json(vdir / "artifact.json", rep)
+            env = load_json(vdir / "artifact.json", rep, efile, "3.4")
             if env is None:
                 continue
 
@@ -386,44 +419,44 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
                 actual = env.get("kind") if field == "kind" else meta.get(field)
                 expected = kind if field == "kind" else expected
                 if actual != expected:
-                    rep.error(f"{label}@{v}: artifact.json {field} is {actual!r}, path says {expected!r}")
+                    rep.error(f"{label}@{v}: artifact.json {field} is {actual!r}, path says {expected!r}", efile, "3.4")
             if env.get("apiVersion") != "aireg.sh/v1":
-                rep.error(f"{label}@{v}: apiVersion must be aireg.sh/v1")
+                rep.error(f"{label}@{v}: apiVersion must be aireg.sh/v1", efile, "3.4")
 
             changed = False
             files = env.get("files", [])
             if not files:
-                rep.error(f"{label}@{v}: files[] is empty")
+                rep.error(f"{label}@{v}: files[] is empty", efile, "3.4")
             clash = colliding_paths([fd.get("path") for fd in files if safe_path(fd.get("path"))])
             if clash is not None:
-                rep.error(f"{label}@{v}: {clash[0]!r} and {clash[1]!r} are one file on a case-insensitive disk")
+                rep.error(f"{label}@{v}: {clash[0]!r} and {clash[1]!r} are one file on a case-insensitive disk", efile, "2.3")
             for fd in files:
                 p = fd.get("path", "")
                 if not safe_path(p):
-                    rep.error(f"{label}@{v}: file path {p!r} is not a safe relative path")
+                    rep.error(f"{label}@{v}: file path {p!r} is not a safe relative path", efile, "2.3")
                     continue
                 urls = fd.get("urls")
                 if urls:
                     if "://" in urls[0]:
-                        rep.warn(f"{label}@{v}: {p} is remote ({urls[0]}); not verified offline")
+                        rep.warn(f"{label}@{v}: {p} is remote ({urls[0]}); not verified offline", efile, "4.1")
                         continue
                     target = vdir / urls[0]
                     if not inside(root, target):
-                        rep.error(f"{label}@{v}: {p} points outside the registry")
+                        rep.error(f"{label}@{v}: {p} points outside the registry", efile, "11")
                         continue
                 else:
                     if not DIGEST_RE.match(fd.get("digest", "")):
-                        rep.error(f"{label}@{v}: {p} has no urls and no valid digest to resolve a blob")
+                        rep.error(f"{label}@{v}: {p} has no urls and no valid digest to resolve a blob", efile, "3.6")
                         continue
                     target = resolve_blob(root, blob_template, fd["digest"])
                     if target is None:
-                        rep.warn(f"{label}@{v}: {p} resolves to a remote blob host; not verified offline")
+                        rep.warn(f"{label}@{v}: {p} resolves to a remote blob host; not verified offline", efile, "4.1")
                         continue
                     if not inside(root, target):
-                        rep.error(f"{label}@{v}: {p} resolves to a blob outside the registry")
+                        rep.error(f"{label}@{v}: {p} resolves to a blob outside the registry", efile, "11")
                         continue
                 if not target.is_file():
-                    rep.error(f"{label}@{v}: {p} -> {target.relative_to(root)} missing")
+                    rep.error(f"{label}@{v}: {p} -> {target.relative_to(root)} missing", efile, "3.5" if urls else "3.6")
                     continue
                 data = target.read_bytes()
                 actual_digest, actual_size = digest_of(data), len(data)
@@ -431,14 +464,14 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
                     fd["digest"], fd["size"] = actual_digest, actual_size
                     changed = True
                 if fd.get("digest") != actual_digest:
-                    rep.error(f"{label}@{v}: {p} digest mismatch (expected {actual_digest})")
+                    rep.error(f"{label}@{v}: {p} digest mismatch (expected {actual_digest})", efile, "4.1")
                 if fd.get("size") != actual_size:
-                    rep.error(f"{label}@{v}: {p} size {fd.get('size')} != {actual_size}")
+                    rep.error(f"{label}@{v}: {p} size {fd.get('size')} != {actual_size}", efile, "4.1")
 
             try:
                 cdig = content_digest(env)
             except ValueError as e:
-                rep.error(f"{label}@{v}: {e}")
+                rep.error(f"{label}@{v}: {e}", efile, "4.2")
                 continue
             if fix and meta.get("digest") != cdig:
                 meta["digest"] = cdig
@@ -446,7 +479,7 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
             if changed:
                 write_json(root, vdir / "artifact.json", env, rep)
             if meta.get("digest") not in (None, cdig):
-                rep.error(f"{label}@{v}: metadata.digest {meta.get('digest')} != computed {cdig}")
+                rep.error(f"{label}@{v}: metadata.digest {meta.get('digest')} != computed {cdig}", efile, "4.2")
 
             content_digests[f"{label}@{v}"] = cdig
             catdig = catalog_digest(cdig, entry.get("status"), bool(entry.get("yanked")), env)
@@ -455,43 +488,49 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
             if fix:
                 entry["digest"], entry["catalog_digest"] = cdig, catdig
             if entry.get("digest") != cdig:
-                rep.error(f"{label}@{v}: versions.json digest {entry.get('digest')} != computed {cdig}")
+                rep.error(f"{label}@{v}: versions.json digest {entry.get('digest')} != computed {cdig}", vfile, "4.2")
             if "catalog_digest" in entry and entry["catalog_digest"] != catdig:
-                rep.error(f"{label}@{v}: versions.json catalog_digest != computed {catdig}")
+                rep.error(f"{label}@{v}: versions.json catalog_digest != computed {catdig}", vfile, "4.3")
 
             sources = 0
             for rel in env.get("relationships", []) or []:
                 to = rel.get("to", "")
                 if not REF_RE.match(to):
-                    rep.error(f"{label}@{v}: relationship target {to!r} is not a valid ref")
+                    rep.error(f"{label}@{v}: relationship target {to!r} is not a valid ref", efile, "3.4")
                     continue
                 if rel.get("rel_type") == "derived_from":
                     sources += 1
                     # The ref names the source's kind, so this holds for a source in another root too.
                     if to.split("/")[1] != kind:
-                        rep.error(f"{label}@{v}: derived_from {to} is not a {kind}")
+                        rep.error(f"{label}@{v}: derived_from {to} is not a {kind}", efile, "3.4.1")
                 if "registry_url" in rel:
                     if rel.get("rel_type") != "derived_from":
-                        rep.error(f"{label}@{v}: registry_url is allowed only on a derived_from edge")
+                        rep.error(f"{label}@{v}: registry_url is allowed only on a derived_from edge", efile, "3.4.1")
                     if not DIGEST_RE.match(str(rel.get("digest", ""))):
-                        rep.error(f"{label}@{v}: derived_from {to} names a registry_url, so it needs a sha256 digest")
+                        rep.error(
+                            f"{label}@{v}: derived_from {to} names a registry_url, so it needs a sha256 digest",
+                            efile, "3.4.1",
+                        )
                     # A registry_url equal to this root's own url names this root (section 3.4.1).
                     if rel["registry_url"] != registry.get("url"):
                         continue
-                pending_refs.append((f"{label}@{v}", to, rel))
+                pending_refs.append((f"{label}@{v}", to, rel, efile))
             if sources > 1:
-                rep.error(f"{label}@{v}: carries {sources} derived_from edges; a version has at most one source")
+                rep.error(
+                    f"{label}@{v}: carries {sources} derived_from edges; a version has at most one source",
+                    efile, "3.4.1",
+                )
 
         for child in sorted(name_dir.iterdir()):
             if child.is_dir() and child.name not in listed:
-                rep.error(f"{label}: directory {child.name} exists but is not listed in versions.json")
+                rep.error(f"{label}: directory {child.name} exists but is not listed in versions.json", vfile, "3.3")
 
         latest = vdoc.get("latest")
         if latest not in listed:
-            rep.error(f"{label}: latest {latest!r} is not a listed version")
+            rep.error(f"{label}: latest {latest!r} is not a listed version", vfile, "3.3")
         want = newest(vdoc.get("versions", []))
         if want is not None and latest != want:
-            rep.error(f"{label}: latest is {latest!r}, but the newest active release is {want!r}")
+            rep.error(f"{label}: latest is {latest!r}, but the newest active release is {want!r}", vfile, "3.3")
         if fix:
             write_json(root, vpath, vdoc, rep)
 
@@ -499,7 +538,8 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
         if idx is None:
             if fix and index is not None and latest in listed:
                 latest_path = name_dir / latest / "artifact.json"
-                env_latest = (load_json(latest_path, rep) if inside(root, latest_path) else None) or {}
+                latest_file = latest_path.relative_to(root).as_posix()
+                env_latest = (load_json(latest_path, rep, latest_file, "3.4") if inside(root, latest_path) else None) or {}
                 idx = {"namespace": ns, "kind": kind, "name": name}
                 meta_l = env_latest.get("metadata", {})
                 for f in ("display_name", "description"):
@@ -508,7 +548,7 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
                 index["entries"].append(idx)
                 index_entries[key] = idx
             else:
-                rep.error(f"index.json: no entry for {label}")
+                rep.error(f"index.json: no entry for {label}", "index.json", "3.2")
         if idx is not None and latest in listed:
             le = listed[latest]
             if fix:
@@ -517,20 +557,23 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
                 idx["updated_at"] = le.get("published_at")
             for f, want in (("latest", latest), ("digest", le.get("digest")), ("status", le.get("status"))):
                 if idx.get(f) != want:
-                    rep.error(f"index.json: {label} {f} is {idx.get(f)!r}, versions.json says {want!r}")
+                    rep.error(f"index.json: {label} {f} is {idx.get(f)!r}, versions.json says {want!r}", "index.json", "3.2")
             if "catalog_digest" in idx and idx["catalog_digest"] != le.get("catalog_digest"):
-                rep.error(f"index.json: {label} catalog_digest disagrees with versions.json")
+                rep.error(f"index.json: {label} catalog_digest disagrees with versions.json", "index.json", "3.2")
 
     for key in index_entries:  # in index.json order; a set would change it from run to run
         if key not in seen_keys:
-            rep.error(f"index.json: entry {'/'.join(map(str, key))} has no versions.json")
+            rep.error(f"index.json: entry {'/'.join(map(str, key))} has no versions.json", "index.json", "3.2")
 
-    for src, to, rel in pending_refs:
+    for src, to, rel, file in pending_refs:
         if to not in known_versions:
-            rep.warn(f"{src}: relationship target {to} is not in this registry (external?)")
+            rep.warn(f"{src}: relationship target {to} is not in this registry (external?)", file, "3.4")
         elif rel.get("rel_type") == "derived_from" and "digest" in rel and to in content_digests:
             if rel["digest"] != content_digests[to]:
-                rep.error(f"{src}: derived_from {to} digest {rel['digest']} != its content digest {content_digests[to]}")
+                rep.error(
+                    f"{src}: derived_from {to} digest {rel['digest']} != its content digest {content_digests[to]}",
+                    file, "3.4.1",
+                )
 
     if fix and index is not None:
         index["entries"].sort(key=lambda e: (e["namespace"], e["kind"], e["name"]))
@@ -543,10 +586,17 @@ def main() -> int:
     ap.add_argument("--fix", action="store_true", help="write computed digests into the registry (authoring aid)")
     ap.add_argument("--print-digests", action="store_true", help="print computed digests per version")
     ap.add_argument("--partial", action="store_true", help="accept versions listed in versions.json whose directory is absent (a client's on-demand copy)")
+    ap.add_argument("--json", action="store_true", help="print the findings as one JSON document (see CONTRIBUTING.md)")
     args = ap.parse_args()
+    if args.json and args.print_digests:
+        ap.error("--print-digests writes its own lines, so it cannot be combined with --json")
 
     rep = Report()
     check_registry(args.root.resolve(), rep, args.fix, args.print_digests, args.partial)
+    if args.json:
+        report = {"report_version": 1, "root": args.root.as_posix(), "findings": rep.findings}
+        print(json.dumps(report, indent=2))
+        return 1 if rep.errors else 0
     for w in rep.warnings:
         print(f"warning: {w}")
     for e in rep.errors:
