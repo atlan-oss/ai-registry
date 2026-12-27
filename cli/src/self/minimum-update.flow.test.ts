@@ -1,4 +1,5 @@
-import { readFile, stat } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, vi } from "vitest";
 import { OlderCliError } from "#core/engines.ts";
@@ -94,6 +95,27 @@ describe("minimum update from the signed channel", () => {
     expect(mode & 0o111).not.toBe(0);
   });
 
+  test("clears abandoned downloads but keeps one another process is still writing", async ({
+    tmp,
+  }) => {
+    const binary = executable("0.2.0");
+    const { keys, document } = channel("0.2.0", "0.1.0", binary);
+    stub.stamp = keys.stamp;
+    const $fetch = origin(document, binary);
+    const env = { AIREG_HOME: tmp };
+    const exited = spawnSync(process.execPath, ["--version"]).pid;
+    for (const pid of [exited, process.ppid]) {
+      await mkdir(join(tmp, "cli", `.incoming-${pid}`), { recursive: true });
+    }
+
+    const found = await probeRelease(env, $fetch);
+    if (found === undefined) throw new Error("probe failed");
+    await installRelease(found, env, $fetch);
+
+    const staging = (await readdir(join(tmp, "cli"))).filter((name) => name.startsWith("."));
+    expect(staging).toEqual([`.incoming-${process.ppid}`]);
+  });
+
   test("aborts before writing anything when the binary fails its checksum", async ({ tmp }) => {
     const { keys, document } = channel("0.2.0", "0.1.0", executable("0.2.0"));
     stub.stamp = keys.stamp;
@@ -106,7 +128,7 @@ describe("minimum update from the signed channel", () => {
     const found = await probeRelease(env, $fetch);
     if (found === undefined) throw new Error("probe failed");
     await expect(installRelease(found, env, $fetch)).rejects.toThrow(/failed its checksum/);
-    await expect(stat(join(home, "cli", "0.2.0", "aireg"))).rejects.toThrow();
+    expect(await readdir(join(home, "cli"))).toEqual([]);
   });
 });
 

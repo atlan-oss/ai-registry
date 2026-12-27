@@ -20,6 +20,7 @@ import { AiregError, ErrorCode } from "#core/errors.ts";
 import { writeAtomic } from "#core/fs/atomic.ts";
 import { isMissing } from "#core/fs/path.ts";
 import { canonical } from "#core/fs/realpath.ts";
+import { processAlive } from "#core/process.ts";
 import { executableFile } from "#core/product.ts";
 import {
   binDir,
@@ -50,26 +51,25 @@ export async function installedVersion(env: NodeJS.ProcessEnv = process.env): Pr
   return VERSION;
 }
 
-/**
- * The caller has already checked `bytes` against the signed sha256 and size.
- * A running executable cannot be written through on POSIX, so the write is renamed over it.
- */
-export async function installBinary(
-  version: string,
-  bytes: Uint8Array,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<string> {
-  const bin = versionBin(version, env);
+/** The installers' staging folders, each named by the process that owns it. */
+const STAGING = ".incoming-";
+
+/** Beside the versions, not in one, so a download cut short is never taken for an installed version. */
+export async function withStagingFolder(
+  env: NodeJS.ProcessEnv,
+  work: (folder: string) => Promise<void>,
+): Promise<void> {
+  const folder = join(cliRoot(env), `${STAGING}${process.pid}`);
   ensureHome(env);
-  await mkdir(versionDir(version, env), { recursive: true });
-  if (WINDOWS) {
-    const staged = `${bin}.${process.pid}.tmp`;
-    await writeAtomic(staged, bytes, EXECUTABLE);
-    await swapIn(staged, bin);
-  } else {
-    await writeAtomic(bin, bytes, EXECUTABLE);
+  // One already here was left by a killed process that had this pid.
+  await rm(folder, { recursive: true, force: true });
+  await mkdir(folder, { recursive: true });
+  try {
+    await work(folder);
+  } finally {
+    // The next update's sweep removes one that will not go now.
+    await rm(folder, { recursive: true, force: true }).catch(() => undefined);
   }
-  return await goLive(version, bin, env);
 }
 
 /** Windows refuses to rename over a running file but lets it be renamed, so it moves aside. */
@@ -158,7 +158,10 @@ async function sweepReplaced(dir: string): Promise<void> {
   }
 }
 
-/** A staged copy inside aireg's home is renamed into place; any other file is copied first. */
+/**
+ * The caller has already checked the file at `path`. One staged inside aireg's home is renamed into
+ * place, since POSIX cannot write through a running executable; any other is copied first.
+ */
 export async function installBinaryFrom(
   version: string,
   path: string,
@@ -257,11 +260,13 @@ function versionsToPrune(versions: readonly string[], keep = 2): string[] {
 
 export async function pruneOld(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const current = await installedVersion(env);
-  // An installer killed mid-download or mid-copy leaves its staging behind; one that will not go
+  // A process killed mid-download or mid-copy leaves its staging behind; one that will not go
   // now is tried again on the next update.
   const staged = `${executableFile()}.`;
   for (const entry of await readdir(cliRoot(env))) {
-    if (entry.startsWith(".incoming-") || (entry.startsWith(staged) && entry.endsWith(".tmp"))) {
+    const abandoned =
+      entry.startsWith(STAGING) && !processAlive(Number(entry.slice(STAGING.length)));
+    if (abandoned || (entry.startsWith(staged) && entry.endsWith(".tmp"))) {
       await rm(join(cliRoot(env), entry), { recursive: true, force: true }).catch(() => undefined);
     }
   }

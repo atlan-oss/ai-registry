@@ -1,6 +1,6 @@
 import { AiregError, ErrorCode } from "#core/errors.ts";
 import {
-  downloadArtifact,
+  downloadArtifactTo,
   fetchManifest,
   type ManifestPlan,
   manifestPlan,
@@ -45,10 +45,11 @@ function timeout(timeoutMs: number | undefined): AbortSignal | undefined {
 /** Verified against the sha256 the signed manifest states for this artifact. */
 export async function downloadRelease(
   release: ResolvedRelease,
+  path: string,
   $fetch: typeof fetch = fetch,
   timeoutMs?: number,
-): Promise<Uint8Array> {
-  return downloadArtifact(release.plan, $fetch, timeout(timeoutMs));
+): Promise<void> {
+  await downloadArtifactTo(release.plan, path, $fetch, timeout(timeoutMs));
 }
 
 /** A standalone build is around 100 MB, worth saying before an unattended update spends it. */
