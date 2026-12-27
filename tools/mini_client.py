@@ -248,6 +248,8 @@ def locate(base, reference, where):
         raise Refused(f"{where}: {reference!a} is not a URI reference") from None
     if parts.scheme or parts.netloc:
         return None
+    # Reading: the schema calls the entry a URI reference, so %20 is a space here and a
+    # query or fragment is dropped. A reader that takes it as a plain path differs.
     path = unquote(parts.path)
     outside = path.startswith("/") or "\\" in path or ".." in path.split("/")
     if not path or outside or CONTROL.search(path):
@@ -309,7 +311,7 @@ class Root:
         # Reading: index.json has a format_version of its own. This reader expects the same one.
         if field(index, "format_version", int, "index.json") != FORMAT_VERSION:
             raise Refused(f"index.json: format_version is not {FORMAT_VERSION}")
-        self.entries, self.listed, self.fetched, self.files_read = {}, {}, {}, 0
+        self.entries, self.listed, self.fetched = {}, {}, {}
         for entry in field(index, "entries", list, "index.json"):
             if not isinstance(entry, dict):
                 raise Refused("index.json: an entry is not an object (section 3.2)")
@@ -422,7 +424,6 @@ class Root:
         for place in filter(None, places):
             try:
                 if file_digest(place, size) == (size, digest):
-                    self.files_read += 1
                     return
                 problem = f"does not match its size and digest ({size} bytes, {digest})"
             except OSError:
@@ -441,11 +442,17 @@ class Root:
             key, pinned, parent = queue.pop(0)
             if key in done:
                 continue  # section 11: each ref is resolved once, so a cycle ends where it began
-            notes = [admit(key, self.row(*key), pinned, named=parent is None)]
+            try:
+                notes = [admit(key, self.row(*key), pinned, named=parent is None)]
+                envelope = self.fetch(*key)
+            except Refused as error:
+                if parent is None:
+                    raise
+                raise type(error)(f"{error} (a depends_on of {show(parent)})") from None
             if parent:
                 notes.append(f"depends_on of {show(parent)}")
             done[key] = [note for note in notes if note]
-            for edge in self.fetch(*key).get("relationships", []):
+            for edge in envelope.get("relationships", []):
                 # Reading: the spec names depends_on only in section 11. This reader takes the
                 # target to be required, and the edge to pin it, since `to` names a version.
                 if edge["rel_type"] == "depends_on":
@@ -554,7 +561,8 @@ def main(argv=None):
                         report(key, filter(None, [state(root.row(*key))]))
                 except Refused as error:
                     fail(error)
-    print(f"read {len(root.fetched)} versions and {root.files_read} files, {len(failed)} failed")
+    files = sum(len(envelope["files"]) for envelope in root.fetched.values())
+    print(f"read {len(root.fetched)} versions and {files} files, {len(failed)} failed")
     return 1 if failed else 0
 
 

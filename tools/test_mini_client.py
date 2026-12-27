@@ -95,7 +95,6 @@ class ExampleRegistries(unittest.TestCase):
         envelope = root.fetch("engineering", "skill", "pr-review", "1.2.0")
         blobs = [item["path"] for item in envelope["files"] if "urls" not in item]
         self.assertEqual(blobs, ["assets/rubric.json"])
-        self.assertEqual(root.files_read, 3)
 
     def test_checks_a_derived_from_edge_in_another_root(self):
         edge = "derived from engineering/skill/pr-review@1.2.0 in 'https://registry.acme.example'"
