@@ -66,7 +66,8 @@ jobs:
                       # The install pins in the docs follow the CLI's version.
                       if path == "cli/package.json":
                           selected["docs"] = True
-                  elif path in ("tools/check.py", "tools/check_schemas.py", "tools/requirements.txt", "tools/test_check.py"):
+                  elif path in ("tools/check.py", "tools/check_schemas.py", "tools/requirements.txt", "tools/test_check.py",
+                                "tools/mini_client.py", "tools/test_mini_client.py"):
                       selected["spec"] = True
                   elif (path.startswith("docs/")
                         or path in ("mkdocs.yml", "tools/build_figures.py", "tools/check_pins.py")
@@ -405,6 +406,11 @@ jobs:
       - run: python3 tools/check.py examples/aireg
       - run: python3 tools/check.py examples/fork-registry
       - run: python3 -I -m unittest discover -s tools -p test_check.py
+      # A second reader, written from the spec text alone, reads the same examples.
+      - run: python3 tools/mini_client.py examples/acme-registry
+      - run: python3 tools/mini_client.py examples/aireg
+      - run: python3 tools/mini_client.py examples/fork-registry --peer examples/acme-registry
+      - run: python3 -I -m unittest discover -s tools -p test_mini_client.py
       # Fails rather than skipping the instance tier if jsonschema is missing.
       - run: python3 tools/check_schemas.py --require-jsonschema
 
