@@ -138,5 +138,66 @@ class DerivedFromTests(unittest.TestCase):
         self.assertIn("derived_from engineering/agent/reviewer@0.3.0 is not a skill", result.stdout)
 
 
+class JsonOutputTests(unittest.TestCase):
+    """--json prints the findings of the default output, each with its file and spec section."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.registry = Path(temporary.name).resolve() / "registry"
+        shutil.copytree(ROOT / "examples" / "acme-registry", self.registry)
+
+    def check(self, *args):
+        return subprocess.run(
+            [sys.executable, "-I", str(CHECK), str(self.registry), *args],
+            text=True, capture_output=True,
+        )
+
+    def report(self, *args):
+        result = self.check("--json", *args)
+        self.assertEqual(result.stderr, "")
+        return result.returncode, json.loads(result.stdout)
+
+    def test_a_passing_registry_has_no_findings(self):
+        code, report = self.report()
+        self.assertEqual(code, 0)
+        self.assertEqual(report, {"report_version": 1, "root": self.registry.as_posix(), "findings": []})
+
+    def test_a_finding_names_its_file_and_spec_section(self):
+        with (self.registry / SKILL / "1.2.0" / "SKILL.md").open("ab") as native:
+            native.write(b"changed")
+        (self.registry / SKILL / "9.9.9").mkdir()
+        code, report = self.report()
+        self.assertEqual(code, 1)
+        envelope = (SKILL / "1.2.0" / "artifact.json").as_posix()
+        self.assertEqual(
+            [(found["severity"], found["rule"], found["file"]) for found in report["findings"]],
+            [
+                ("error", "4.1", envelope),  # the digest of SKILL.md
+                ("error", "4.1", envelope),  # its size
+                ("error", "3.3", (SKILL / "versions.json").as_posix()),  # a folder no row lists
+            ],
+        )
+        self.assertIn("SKILL.md digest mismatch", report["findings"][0]["message"])
+
+    def test_json_carries_the_messages_the_default_output_prints(self):
+        shutil.rmtree(self.registry / SKILL / "1.1.0")  # a warning under --partial
+        (self.registry / SKILL / "9.9.9").mkdir()  # an error
+        plain = self.check("--partial")
+        code, report = self.report("--partial")
+        self.assertEqual(code, plain.returncode)
+        # The default output prints every warning, then every error.
+        printed = [f"{found['severity']}: {found['message']}" for found in report["findings"]]
+        printed.sort(key=lambda line: line.startswith("error: "))
+        self.assertEqual(printed, plain.stdout.splitlines()[:-1])
+        self.assertEqual({found["severity"] for found in report["findings"]}, {"warning", "error"})
+
+    def test_print_digests_does_not_combine_with_json(self):
+        result = self.check("--json", "--print-digests")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("--json", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

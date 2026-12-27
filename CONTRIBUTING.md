@@ -72,11 +72,39 @@ Run the hook regression tests with `python3 -m unittest discover -s tools -p tes
 ```sh
 python3 tools/check.py examples/acme-registry    # verify a registry against the spec, recomputing every digest
 python3 tools/check.py examples/aireg
+python3 tools/check.py examples/acme-registry --json   # the same findings as JSON, for CI and editors
 python3 tools/check_schemas.py                   # check spec/schemas/ and validate the examples against them
 python3 -m unittest discover -s tools -p test_check.py   # regression tests for check.py
 ```
 
 All of these use only the standard library, but `check_schemas.py` validates the examples only when `jsonschema` is installed, and their YAML native files only when PyYAML is. Install the pinned versions with `python3 -m pip install -r tools/requirements.txt`; CI passes `--require-jsonschema`, so a missing module fails there instead of skipping. Run them when you change the specification, the schemas, an example, or `check.py`.
+
+`check.py --json` prints one JSON document in place of the `error:` and `warning:` lines, for CI and editors. The exit status is the same, 1 when any finding is an error. It does not combine with `--print-digests`, which writes its own lines.
+
+```json
+{
+  "report_version": 1,
+  "root": "examples/acme-registry",
+  "findings": [
+    {
+      "severity": "error",
+      "rule": "4.1",
+      "file": "artifacts/engineering/skill/pr-review/1.2.0/artifact.json",
+      "message": "engineering/skill/pr-review@1.2.0: SKILL.md size 757 != 758"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `report_version` | `1`. It rises when a field is removed or changes meaning; a new field does not raise it |
+| `root` | the root as given on the command line, with `/` between segments |
+| `findings[]` | every finding in the order the checks ran, which is the same on every run. Empty when the root passes without a warning |
+| `findings[].severity` | `error` or `warning`. Only an error makes the exit status 1 |
+| `findings[].rule` | the section of [`spec/file-spec.md`](spec/file-spec.md) the finding rests on, such as `"4.1"`. `null` for the one check the spec does not state: a kind manifest in the root, or a schema it refers to, that differs from the copy under `spec/schemas/kinds/` |
+| `findings[].file` | the document to open, relative to the root, with `/` between segments. A finding about a native file or a blob names the envelope that describes it |
+| `findings[].message` | the text the default output prints after `error:` or `warning:` |
 
 ### Documentation
 
