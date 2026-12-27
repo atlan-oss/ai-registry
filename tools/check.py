@@ -408,6 +408,11 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
                         rep.warn(f"{label}@{v}: {p} is remote ({urls[0]}); not verified offline")
                         continue
                     target = vdir / urls[0]
+                    # Section 11: a relative entry resolves against the version directory and
+                    # stays inside it, and a client refuses one with a ".." segment.
+                    if ".." in urls[0].split("/") or not target.resolve().is_relative_to(vdir.resolve()):
+                        rep.error(f"{label}@{v}: {p} points outside its version directory ({urls[0]!r})")
+                        continue
                     if not inside(root, target):
                         rep.error(f"{label}@{v}: {p} points outside the registry")
                         continue
