@@ -167,7 +167,9 @@ def write_json(root: Path, path: Path, obj, rep: Report) -> None:
     if not inside(root, path):
         rep.error(f"{path.relative_to(root)}: not rewritten; it is a symlink, sits under one, or lies outside the root")
         return
-    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # newline="\n" keeps Windows from writing CRLF, which the examples do not use.
+    with path.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(obj, indent=2, ensure_ascii=False) + "\n")
 
 
 def resolve_blob(root: Path, template: str, digest: str) -> Path | None:
