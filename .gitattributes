@@ -1,1 +1,5 @@
 .githooks/* text eol=lf
+# Registry files and schemas are hashed or compared as bytes, so git must not convert
+# their line endings on checkout.
+examples/** -text
+spec/schemas/** -text
