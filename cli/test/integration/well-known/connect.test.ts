@@ -31,3 +31,31 @@ test("stops reading an index once it passes the size limit", async () => {
     await new Promise((done) => server.close(done));
   }
 }, 15_000);
+
+test("closes the connection of an error page it does not read", async () => {
+  // A page with no end keeps its connection open until the client lets go.
+  const closed: Promise<void>[] = [];
+  const server = createServer((_request, response) => {
+    closed.push(new Promise((done) => response.once("close", done)));
+    response.writeHead(404, { "content-type": "text/html" });
+    response.write("<p>Not found</p>");
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as AddressInfo;
+  try {
+    const context = sourceContext({
+      registry: "site",
+      location: `http://localhost:${port}/docs`,
+      config: {},
+      key: "sha256:k",
+    });
+    const handle = await adapter.connect(context);
+    await expect(handle.resolve([])).rejects.toThrow(/has no Agent Skills index/);
+    // Without the cancel these stay open until the request's own timeout, past this test's.
+    await Promise.all(closed);
+    expect(closed).toHaveLength(3);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+  }
+}, 5_000);
