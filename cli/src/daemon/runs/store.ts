@@ -68,6 +68,9 @@ const COUNTS_SELECT = `
   FROM run_events
   WHERE event_type = '${RunEventType.ItemSettled}'`;
 
+/** The ids as one JSON parameter: a `?` for each would keep a prepared statement per list length. */
+const RUN_ID_LISTED = "run_id IN (SELECT value FROM json_each(?))";
+
 function encoded(value: unknown): string {
   return JSON.stringify(value ?? {});
 }
@@ -274,12 +277,11 @@ export class SqliteRunStore implements RunStore {
   /** By run id; a run that recorded none, or a value this daemon does not read, is left out. */
   scheduling(runIds: readonly string[]): Map<string, RunScheduling> {
     if (runIds.length === 0) return new Map();
-    const holes = runIds.map(() => "?").join(", ");
     const rows = this.#prepare(
       `SELECT run_id, json_extract(data_json, '$.lockDigest') AS lock_digest,
            json_extract(data_json, '$.notBeforeMs') AS not_before_ms
-         FROM run_events WHERE event_type = ? AND run_id IN (${holes})`,
-    ).all(RunEventType.Finished, ...runIds) as Row[];
+         FROM run_events WHERE event_type = ? AND ${RUN_ID_LISTED}`,
+    ).all(RunEventType.Finished, JSON.stringify(runIds)) as Row[];
     return new Map(
       rows.flatMap((row) => {
         const kept = toScheduling(row);
@@ -434,9 +436,8 @@ export class SqliteRunStore implements RunStore {
 
   #counts(runIds: readonly string[]): Map<string, RunCounts> {
     if (runIds.length === 0) return new Map();
-    const holes = runIds.map(() => "?").join(", ");
-    const rows = this.#prepare(`${COUNTS_SELECT} AND run_id IN (${holes}) GROUP BY run_id`).all(
-      ...runIds,
+    const rows = this.#prepare(`${COUNTS_SELECT} AND ${RUN_ID_LISTED} GROUP BY run_id`).all(
+      JSON.stringify(runIds),
     ) as Row[];
     return new Map(rows.map((row) => [String(row.run_id), toCounts(row)]));
   }
