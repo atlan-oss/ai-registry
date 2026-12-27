@@ -74,9 +74,13 @@ python3 tools/check.py examples/acme-registry    # verify a registry against the
 python3 tools/check.py examples/aireg
 python3 tools/check_schemas.py                   # check spec/schemas/ and validate the examples against them
 python3 -m unittest discover -s tools -p test_check.py   # regression tests for check.py
+python3 tools/mini_client.py examples/acme-registry      # read a registry as a second client would
+python3 -m unittest discover -s tools -p test_mini_client.py
 ```
 
 All of these use only the standard library, but `check_schemas.py` validates the examples only when `jsonschema` is installed, and their YAML native files only when PyYAML is. Install the pinned versions with `python3 -m pip install -r tools/requirements.txt`; CI passes `--require-jsonschema`, so a missing module fails there instead of skipping. Run them when you change the specification, the schemas, an example, or `check.py`.
+
+`mini_client.py` is a second reader, written from the file spec without reading `check.py` or the CLI. It resolves each catalog entry as section 6 of the spec describes, follows `depends_on`, and checks every digest. Pass `--peer <root>` to check a `derived_from` edge that names another root. When it and `check.py` disagree about a registry, the spec is ambiguous, so report that as a spec issue.
 
 ### Documentation
 
