@@ -178,7 +178,7 @@ def resolve_blob(root: Path, template: str, digest: str) -> Path | None:
 
 def _semver_key(version: str):
     """Semver precedence as a sortable key, or None for a version that does not parse."""
-    m = SEMVER_RE.match(version)
+    m = SEMVER_RE.fullmatch(version)
     if not m:
         return None
     pre = m.group(4).split(".") if m.group(4) else []
@@ -333,14 +333,14 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
         if not inside(root, vpath):
             rep.error(f"{label}: versions.json is a symlink or sits under one; not read")
             continue
-        if not NAMESPACE_RE.match(ns):
+        if not NAMESPACE_RE.fullmatch(ns):
             rep.error(f"{label}: namespace violates grammar")
-        if not KIND_RE.match(kind):
+        if not KIND_RE.fullmatch(kind):
             rep.error(f"{label}: kind violates grammar")
-        if not NAME_RE.match(name):
+        if not NAME_RE.fullmatch(name):
             rep.error(f"{label}: name violates grammar")
         for segment in (ns, kind, name):
-            if DEVICE_RE.match(segment):
+            if DEVICE_RE.fullmatch(segment):
                 rep.error(f"{label}: {segment!r} is a device name on Windows")
 
         vdoc = load_json(vpath, rep)
@@ -353,10 +353,10 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
         listed: dict[str, dict] = {}
         for entry in vdoc.get("versions", []):
             v = entry.get("version")
-            if not isinstance(v, str) or not VERSION_RE.match(v) or v == "latest":
+            if not isinstance(v, str) or not VERSION_RE.fullmatch(v) or v == "latest":
                 rep.error(f"{label}: version {v!r} violates grammar")
                 continue
-            if DEVICE_RE.match(v):
+            if DEVICE_RE.fullmatch(v):
                 rep.error(f"{label}: version {v!r} is a device name on Windows")
             if v in listed:
                 rep.error(f"{label}: version {v} listed twice")
@@ -412,7 +412,7 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
                         rep.error(f"{label}@{v}: {p} points outside the registry")
                         continue
                 else:
-                    if not DIGEST_RE.match(fd.get("digest", "")):
+                    if not DIGEST_RE.fullmatch(fd.get("digest", "")):
                         rep.error(f"{label}@{v}: {p} has no urls and no valid digest to resolve a blob")
                         continue
                     target = resolve_blob(root, blob_template, fd["digest"])
@@ -462,7 +462,7 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
             sources = 0
             for rel in env.get("relationships", []) or []:
                 to = rel.get("to", "")
-                if not REF_RE.match(to):
+                if not REF_RE.fullmatch(to):
                     rep.error(f"{label}@{v}: relationship target {to!r} is not a valid ref")
                     continue
                 if rel.get("rel_type") == "derived_from":
@@ -473,7 +473,7 @@ def check_registry(root: Path, rep: Report, fix: bool, print_digests: bool, part
                 if "registry_url" in rel:
                     if rel.get("rel_type") != "derived_from":
                         rep.error(f"{label}@{v}: registry_url is allowed only on a derived_from edge")
-                    if not DIGEST_RE.match(str(rel.get("digest", ""))):
+                    if not DIGEST_RE.fullmatch(str(rel.get("digest", ""))):
                         rep.error(f"{label}@{v}: derived_from {to} names a registry_url, so it needs a sha256 digest")
                     # A registry_url equal to this root's own url names this root (section 3.4.1).
                     if rel["registry_url"] != registry.get("url"):
