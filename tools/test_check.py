@@ -75,6 +75,17 @@ class CheckFixTests(unittest.TestCase):
                 copy = self.registry / path.relative_to(example)
                 self.assertEqual(copy.read_bytes(), path.read_bytes(), path)
 
+    def test_a_urls_entry_stays_inside_its_version_directory(self):
+        """File spec section 11. Versions 1.1.0 and 1.2.0 of pr-review each carry a SKILL.md."""
+        path = self.registry / SKILL / "1.2.0" / "artifact.json"
+        envelope = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(envelope["files"][0]["path"], "SKILL.md")
+        envelope["files"][0]["urls"] = ["../1.1.0/SKILL.md"]
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        result = self.check("--fix")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("SKILL.md points outside its version directory ('../1.1.0/SKILL.md')", result.stdout)
+
     def test_linked_namespace_is_not_read_or_rewritten(self):
         namespace = self.link(Path("artifacts", "engineering"))
         self.assert_refused(
