@@ -21,6 +21,11 @@ export function namespaceOf(artifact: UiArtifact): string {
   return artifact.namespace || artifact.registry;
 }
 
+/** The version to show for an artifact: the one installed here, else the one its registry serves. */
+export function versionOf(artifact: UiArtifact): string {
+  return artifact.installedVersion || artifact.version;
+}
+
 function compare(sort: Sort): (a: UiArtifact, b: UiArtifact) => number {
   switch (sort) {
     case "name-asc":
@@ -31,7 +36,7 @@ function compare(sort: Sort): (a: UiArtifact, b: UiArtifact) => number {
       return (a, b) => namespaceOf(a).localeCompare(namespaceOf(b)) || a.name.localeCompare(b.name);
     case "version":
       return (a, b) =>
-        b.version.localeCompare(a.version, undefined, { numeric: true }) ||
+        versionOf(b).localeCompare(versionOf(a), undefined, { numeric: true }) ||
         a.name.localeCompare(b.name);
   }
 }
