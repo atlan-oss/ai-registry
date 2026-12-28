@@ -3,7 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { UiArtifact } from "../../../src/cli/ui/protocol.ts";
-import { stateLabel } from "../lib/state.ts";
+import { stateLabel, versionOf } from "../lib/state.ts";
 import type { Sort } from "../lib/url-state.ts";
 import { cn } from "../lib/utils.ts";
 
@@ -69,9 +69,7 @@ function Row({ artifact, active }: { artifact: UiArtifact; active: boolean }) {
     >
       <div className="flex items-baseline justify-between gap-3">
         <span className="truncate text-[13px] font-medium text-ink">{artifact.name}</span>
-        <span className="shrink-0 font-mono text-[11px] text-dim">
-          {artifact.installedVersion || artifact.version || ""}
-        </span>
+        <span className="shrink-0 font-mono text-[11px] text-dim">{versionOf(artifact)}</span>
       </div>
       <p className="truncate text-[12.5px] leading-5 text-muted">
         {artifact.description || "No description"}

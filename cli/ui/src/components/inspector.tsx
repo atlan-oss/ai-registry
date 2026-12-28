@@ -3,7 +3,7 @@ import { Check, Copy, MousePointerClick, Plus, Trash2 } from "lucide-react";
 import { lazy, type ReactNode, Suspense } from "react";
 import type { UiArtifact, UiLink } from "../../../src/cli/ui/protocol.ts";
 import { describeError, rpc } from "../lib/rpc.ts";
-import { namespaceOf, stateText } from "../lib/state.ts";
+import { namespaceOf, stateText, versionOf } from "../lib/state.ts";
 import { cn } from "../lib/utils.ts";
 import { shellQuote, useCopy } from "./copy-command.tsx";
 import { NamespacePill } from "./namespace-pill.tsx";
@@ -172,8 +172,8 @@ export function Inspector({
             <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
               <Badge tone={TONE[tone]}>{artifact.detail || said}</Badge>
               <NamespacePill namespace={namespaceOf(artifact)} large />
-              {artifact.version !== "" && (
-                <span className="font-mono text-[12px]">{artifact.version}</span>
+              {versionOf(artifact) !== "" && (
+                <span className="font-mono text-[12px]">{versionOf(artifact)}</span>
               )}
               <span className="text-faint">·</span>
               <span>{artifact.kind}</span>
@@ -218,9 +218,9 @@ export function Inspector({
       <Section title="Details">
         <dl className="divide-y divide-hairline border-y border-hairline">
           <Field label="Registry">{artifact.registry || "-"}</Field>
-          {artifact.installedVersion !== "" && artifact.installedVersion !== artifact.version && (
-            <Field label="Installed">
-              <span className="font-mono text-[12.5px]">{artifact.installedVersion}</span>
+          {artifact.version !== "" && artifact.version !== versionOf(artifact) && (
+            <Field label="Registry version">
+              <span className="font-mono text-[12.5px]">{artifact.version}</span>
             </Field>
           )}
           {artifact.path !== "" && (

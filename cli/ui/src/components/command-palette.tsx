@@ -3,7 +3,7 @@ import { Command } from "cmdk";
 import { Activity, Plus, RefreshCw, Search } from "lucide-react";
 import type { ReactNode } from "react";
 import type { UiArtifact } from "../../../src/cli/ui/protocol.ts";
-import { namespaceOf } from "../lib/state.ts";
+import { namespaceOf, versionOf } from "../lib/state.ts";
 import { NamespacePill } from "./namespace-pill.tsx";
 
 export type PaletteAction = "add" | "sync" | "doctor";
@@ -75,7 +75,7 @@ export function CommandPalette({
                       <span className="truncate font-[550] text-ink">{artifact.name}</span>
                     </span>
                     <span className="shrink-0 font-mono text-[10.5px] text-dim">
-                      {artifact.version ? `v${artifact.version}` : artifact.kind}
+                      {versionOf(artifact) ? `v${versionOf(artifact)}` : artifact.kind}
                     </span>
                   </Command.Item>
                 ))}
