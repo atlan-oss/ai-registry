@@ -61,7 +61,7 @@ Automate:
 Maintain:
   config          Read and write aireg's own settings
                   list  get  set  unset  path
-  doctor          Check that this machine can install artifacts
+  doctor          Check that this machine can install artifacts and keep them current
   unlock          Show or clear a stuck write lock
   backup          See or restore files of yours that aireg moved aside
                   list  restore
@@ -94,5 +94,5 @@ Exit codes:
 
 Learn more:
   Run `aireg help <command>` for a command's options and examples.
-  Docs:   https://atlanai.github.io/ai-registry/reference/
-  Issues: https://github.com/atlanai/ai-registry/issues
+  Docs:   https://docs.getairegistry.com/reference/
+  Issues: https://github.com/atlan-oss/ai-registry/issues

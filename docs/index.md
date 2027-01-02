@@ -15,7 +15,7 @@ Agent registries manage the lifecycle and distribution of an organization's AI a
 
 ## What the project includes
 
-- **File spec.** The layout of a registry as files: a discovery document, an index, a pointer per artifact, an immutable record per version, and the artifact's own files. [Read the file spec](https://github.com/atlanai/ai-registry/blob/main/spec/file-spec.md) for more details.
+- **File spec.** The layout of a registry as files: a discovery document, an index, a pointer per artifact, an immutable record per version, and the artifact's own files. [Read the file spec](https://github.com/atlan-oss/ai-registry/blob/main/spec/file-spec.md) for more details.
 - **aireg CLI.** A client to create and publish registries, manage artifacts, and automatically sync registry artifacts with downstream targets like Claude Code and Codex.
 
 ### Planned
@@ -60,3 +60,5 @@ Agent registries manage the lifecycle and distribution of an organization's AI a
     [:octicons-arrow-right-24: Quickstart](quickstart.md)
 
 </div>
+
+For guides and answers on sharing skills and agents across a team, see [getairegistry.com](https://getairegistry.com/).

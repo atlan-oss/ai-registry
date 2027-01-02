@@ -1,16 +1,20 @@
-import { readFile, stat } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, vi } from "vitest";
+import { OlderCliError } from "#core/engines.ts";
 import { sha256Hex } from "#core/fs/hash.ts";
 import { releaseBinary } from "#core/product.ts";
 import { versionBin } from "#core/release/layout.ts";
 import { canonicalPayload, type ReleaseManifest } from "#core/release/manifest.ts";
 import { releasePlatform } from "#core/release/platform.ts";
 import type { ReleaseStamp } from "#core/release/stamp.ts";
+import { VERSION } from "#core/version.ts";
 import { test } from "#test/kit/fixtures.ts";
+import { capturedPrinter } from "#test/kit/printer.ts";
 import { manifestDocument, RELEASE_ORIGIN, releaseSigner } from "#test/kit/release.ts";
 import { installedVersion } from "./install.ts";
-import { installRelease, probeRelease } from "./minimum-update.ts";
+import { installRelease, probeRelease, updateToRequired } from "./minimum-update.ts";
 
 // The stamp is build-time only by design, so a test substitutes one here
 // rather than the code growing an environment override to let it in.
@@ -91,6 +95,27 @@ describe("minimum update from the signed channel", () => {
     expect(mode & 0o111).not.toBe(0);
   });
 
+  test("clears abandoned downloads but keeps one another process is still writing", async ({
+    tmp,
+  }) => {
+    const binary = executable("0.2.0");
+    const { keys, document } = channel("0.2.0", "0.1.0", binary);
+    stub.stamp = keys.stamp;
+    const $fetch = origin(document, binary);
+    const env = { AIREG_HOME: tmp };
+    const exited = spawnSync(process.execPath, ["--version"]).pid;
+    for (const pid of [exited, process.ppid]) {
+      await mkdir(join(tmp, "cli", `.incoming-${pid}`), { recursive: true });
+    }
+
+    const found = await probeRelease(env, $fetch);
+    if (found === undefined) throw new Error("probe failed");
+    await installRelease(found, env, $fetch);
+
+    const staging = (await readdir(join(tmp, "cli"))).filter((name) => name.startsWith("."));
+    expect(staging).toEqual([`.incoming-${process.ppid}`]);
+  });
+
   test("aborts before writing anything when the binary fails its checksum", async ({ tmp }) => {
     const { keys, document } = channel("0.2.0", "0.1.0", executable("0.2.0"));
     stub.stamp = keys.stamp;
@@ -103,36 +128,82 @@ describe("minimum update from the signed channel", () => {
     const found = await probeRelease(env, $fetch);
     if (found === undefined) throw new Error("probe failed");
     await expect(installRelease(found, env, $fetch)).rejects.toThrow(/failed its checksum/);
-    await expect(stat(join(home, "cli", "0.2.0", "aireg"))).rejects.toThrow();
+    expect(await readdir(join(home, "cli"))).toEqual([]);
   });
+});
 
-  test("records the channel's answer for the next run's floor check", async ({ tmp }) => {
-    const binary = executable("0.2.0");
+describe("an update an adapter asks for", () => {
+  const needs = (version: string) => new OlderCliError('The "acme" adapter', version);
+  const argv = ["sync", "--json"];
+  const binary = executable("0.2.0");
+
+  function run(needed: OlderCliError, options: { home: string; cut?: boolean }) {
     const { keys, document } = channel("0.2.0", "0.1.0", binary);
     stub.stamp = keys.stamp;
-    const home = tmp;
+    const { printer, errors } = capturedPrinter();
+    const fetched: string[] = [];
+    const recycled: string[] = [];
+    const reran: string[][] = [];
+    const served = origin(document, binary);
+    const done = updateToRequired(
+      printer,
+      argv,
+      needed,
+      async (_entry, version) => {
+        recycled.push(version);
+      },
+      { AIREG_HOME: options.home },
+      {
+        skip: () => false,
+        fetch: async (input, init) => {
+          fetched.push(String(input));
+          if (options.cut === true && String(input).includes("/artifacts/")) return cutShort();
+          return served(input, init);
+        },
+        reexec: async (version, args) => {
+          reran.push([version, ...args]);
+          return 0;
+        },
+      },
+    );
+    return { done, errors, fetched, recycled, reran };
+  }
 
-    await probeRelease({ AIREG_HOME: home }, origin(document, binary));
-    expect(JSON.parse(await readFile(join(home, "state", "update-check.json"), "utf8"))).toEqual({
-      checkedAt: expect.any(Number),
-      latest: "0.2.0",
-      sizeBytes: binary.byteLength,
-      minimumVersion: "0.1.0",
+  /** The runtime's own words for a dropped connection, which the user should never see. */
+  function cutShort(): Response {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(binary.slice(0, 4));
+        controller.error(
+          Object.assign(new Error("socket closed; pass `verbose: true` for more"), {
+            code: "ECONNRESET",
+          }),
+        );
+      },
     });
+    return new Response(body, { headers: { "content-length": String(binary.byteLength) } });
+  }
+
+  test("installs the newest release that meets it, then runs the command again on it", async ({
+    tmp,
+  }) => {
+    const { done, errors, recycled, reran } = run(needs("0.2.0"), { home: tmp });
+    expect(await done).toBe(0);
+    expect(await installedVersion({ AIREG_HOME: tmp })).toBe("0.2.0");
+    expect(recycled).toEqual(["0.2.0"]);
+    expect(reran).toEqual([["0.2.0", ...argv]]);
+    expect(errors.join("")).toContain(
+      `The "acme" adapter needs aireg 0.2.0 or later; this is ${VERSION}. Updating to 0.2.0`,
+    );
   });
 
-  test("answers nothing when the channel is unreachable", async () => {
-    stub.stamp = releaseSigner().stamp;
-    let asked = false;
-    const offline: typeof fetch = async () => {
-      asked = true;
-      throw new Error("offline");
-    };
-    expect(await probeRelease({}, offline)).toBe(undefined);
-    expect(asked).toBe(true);
-  });
-
-  test("probes nothing when the build names no channel", async () => {
-    expect(await probeRelease({}, async () => new Response("", { status: 500 }))).toBe(undefined);
+  test("installs nothing and says why when the download is cut short", async ({ tmp }) => {
+    const { done, reran } = run(needs("0.2.0"), { home: tmp, cut: true });
+    await expect(done).rejects.toThrow(
+      `The "acme" adapter needs aireg 0.2.0 or later; this is ${VERSION}, and the download of aireg 0.2.0 failed, so nothing was changed.`,
+    );
+    await expect(done).rejects.not.toThrow(/verbose/);
+    await expect(stat(versionBin("0.2.0", { AIREG_HOME: tmp }))).rejects.toThrow();
+    expect(reran).toEqual([]);
   });
 });

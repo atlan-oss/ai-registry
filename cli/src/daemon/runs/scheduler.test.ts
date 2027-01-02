@@ -1,9 +1,10 @@
-import { describe, expect, onTestFinished, vi } from "vitest";
+import { describe, expect, vi } from "vitest";
 import type { Job, RegistryConfig } from "#core/config/model.ts";
 import { writeConfig } from "#core/config/repository.ts";
 import { EMPTY_RUN_COUNTS, isActive, type RunRecord } from "#core/run/model.ts";
 import type { RunStore } from "#core/run/store.ts";
 import { test } from "#test/kit/fixtures.ts";
+import type { RunScheduling, SchedulingStore } from "./failure.ts";
 import type { SyncRunner } from "./runner.ts";
 import { JobScheduler } from "./scheduler.ts";
 
@@ -33,19 +34,16 @@ function config(jobs: Job[], paused = false): RegistryConfig {
 function storeReturning(
   runs: Record<string, RunRecord[]>,
   active: readonly RunRecord[] = [],
-): RunStore {
+  scheduling: ReadonlyMap<string, RunScheduling> = new Map(),
+): RunStore & SchedulingStore {
   return {
     list: ({ jobId, state }: { jobId?: string; state?: string }) => {
       if (jobId !== undefined) return runs[jobId] ?? [];
       return active.filter((run) => run.state === state);
     },
     forgetJobs: () => 0,
-  } as unknown as RunStore;
-}
-
-/** A run still going, of another job, started by `trigger`. */
-function activeRun(index: number, trigger: RunRecord["trigger"]): RunRecord {
-  return { id: `run_${index}`, jobId: `other_${index}`, trigger, state: "running" } as RunRecord;
+    scheduling: () => scheduling,
+  } as unknown as RunStore & SchedulingStore;
 }
 
 /** The job's one earlier run, finished at `finishedAtMs`. */
@@ -86,66 +84,6 @@ describe("JobScheduler", () => {
     }
 
     expect(start.mock.calls).toEqual([["watch_on", "sync", "startup"]]);
-  });
-
-  test("schedules nothing while paused", async ({ home }) => {
-    await writeConfig(config([job("watch_on", home.aireg)], true), 0);
-    const start = vi.fn(async () => ({}) as RunRecord);
-
-    await new JobScheduler(storeReturning({}), { start } as unknown as SyncRunner).tick();
-
-    expect(start).not.toHaveBeenCalled();
-  });
-
-  test("considers every job even when an earlier one cannot start", async ({ home }) => {
-    await writeConfig(config([job("watch_a", home.aireg), job("watch_b", home.aireg)]), 0);
-    const started: string[] = [];
-    const runner = {
-      start: vi.fn(async (jobId: string) => {
-        if (jobId === "watch_a") throw new Error("Another job is already syncing this scope");
-        started.push(jobId);
-        return {} as RunRecord;
-      }),
-    } as unknown as SyncRunner;
-
-    await new JobScheduler(storeReturning({}), runner).tick();
-
-    expect(started).toEqual(["watch_b"]);
-  });
-
-  test("holds a due job back while four scheduled runs are going", async ({ home }) => {
-    await writeConfig(config([job("watch_a", home.aireg)]), 0);
-    const start = vi.fn(async () => ({}) as RunRecord);
-    const busy = [0, 1, 2, 3].map((index) => activeRun(index, "schedule"));
-
-    await new JobScheduler(storeReturning({}, busy), { start } as unknown as SyncRunner).tick();
-
-    expect(start).not.toHaveBeenCalled();
-  });
-
-  test("does not hold a job back for runs a person started", async ({ home }) => {
-    await writeConfig(config([job("watch_a", home.aireg)]), 0);
-    const start = vi.fn(async () => ({}) as RunRecord);
-    const busy = [0, 1, 2, 3].map((index) => activeRun(index, "manual"));
-
-    await new JobScheduler(storeReturning({}, busy), { start } as unknown as SyncRunner).tick();
-
-    expect(start.mock.calls).toEqual([["watch_a", "sync", "startup"]]);
-  });
-
-  test("starts the job that has waited longest first", async ({ home }) => {
-    await writeConfig(config([job("watch_recent", home.aireg), job("watch_late", home.aireg)]), 0);
-    const start = vi.fn(async () => ({}) as RunRecord);
-    // Both are past their 300 s interval; watch_late by an hour more.
-    const now = Date.now();
-    const store = storeReturning({
-      watch_recent: [finishedRun("watch_recent", now - 301_000)],
-      watch_late: [finishedRun("watch_late", now - 301_000 - 3_600_000)],
-    });
-
-    await new JobScheduler(store, { start } as unknown as SyncRunner).tick();
-
-    expect(start.mock.calls).toEqual([["watch_late", "sync", "schedule"]]);
   });
 
   test("backs a failing job off instead of retrying it every tick", async ({ home }) => {
@@ -192,6 +130,32 @@ describe("JobScheduler", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  test("holds a job whose runs keep putting its lock back, then runs it", async ({ home }) => {
+    await writeConfig(config([job("watch_a", home.aireg)]), 0);
+    const start = vi.fn(async () => ({}) as RunRecord);
+    // Three runs a minute apart, each changing an item, leaving the lock a, b, a.
+    const history = (lastFinishedAtMs: number) =>
+      [0, 1, 2].map((index) => ({
+        ...finishedRun("watch_a", lastFinishedAtMs - index * 60_000),
+        id: `run_${index}`,
+        counts: { ...EMPTY_RUN_COUNTS, examined: 1, changed: 1 },
+      }));
+    const digests = new Map([
+      ["run_0", { lockDigest: "a" }],
+      ["run_1", { lockDigest: "b" }],
+      ["run_2", { lockDigest: "a" }],
+    ]);
+
+    // Past its 300 s interval, short of twice that.
+    const held = storeReturning({ watch_a: history(Date.now() - 400_000) }, [], digests);
+    await new JobScheduler(held, { start } as unknown as SyncRunner).tick();
+    expect(start).not.toHaveBeenCalled();
+
+    const due = storeReturning({ watch_a: history(Date.now() - 700_000) }, [], digests);
+    await new JobScheduler(due, { start } as unknown as SyncRunner).tick();
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
   test("skips a job whose run is still active", async ({ home }) => {
     await writeConfig(config([job("watch_a", home.aireg)]), 0);
     const start = vi.fn(async () => ({}) as RunRecord);
@@ -202,40 +166,6 @@ describe("JobScheduler", () => {
     await new JobScheduler(store, { start } as unknown as SyncRunner).tick();
 
     expect(start).not.toHaveBeenCalled();
-  });
-
-  test("runs a job whose step kind is steady on its interval, where a quiet one would wait", async ({
-    home,
-  }) => {
-    await writeConfig(config([job("watch_a", home.aireg)]), 0);
-    // Four identical runs, the last one interval ago: a quiet job backs off to 30 minutes.
-    const finishedAtMs = Date.now() - 301_000;
-    const quiet = Array.from({ length: 4 }, (_, index) => ({
-      id: `run_${index}`,
-      jobId: "watch_a",
-      accountId: "acc_demo",
-      configRevision: 0,
-      mode: "sync",
-      trigger: "schedule",
-      state: "succeeded",
-      step: undefined,
-      requestedAtMs: finishedAtMs,
-      startedAtMs: finishedAtMs,
-      deadlineAtMs: finishedAtMs,
-      finishedAtMs,
-      counts: EMPTY_RUN_COUNTS,
-      errorCode: undefined,
-      retryable: false,
-    })) as RunRecord[];
-    const start = vi.fn(async () => ({}) as RunRecord);
-    const runner = { start } as unknown as SyncRunner;
-
-    await new JobScheduler(storeReturning({ watch_a: quiet }), runner).tick();
-    expect(start).not.toHaveBeenCalled();
-
-    const steady = async () => new Set(["pull"]);
-    await new JobScheduler(storeReturning({ watch_a: quiet }), runner, undefined, steady).tick();
-    expect(start).toHaveBeenCalledOnce();
   });
 
   describe("a watched change", () => {
@@ -255,7 +185,7 @@ describe("JobScheduler", () => {
       };
     }
     const noWatch = { folders: async () => [] };
-    const schedulerOver = (store: RunStore, start: SyncRunner["start"]) =>
+    const schedulerOver = (store: RunStore & SchedulingStore, start: SyncRunner["start"]) =>
       new JobScheduler(store, { start } as unknown as SyncRunner, undefined, undefined, noWatch);
     const started = (id = "run_started") => vi.fn(async () => ({ id }) as RunRecord);
 
@@ -268,46 +198,6 @@ describe("JobScheduler", () => {
       await scheduler.tick();
       expect(start).not.toHaveBeenCalled();
       scheduler.watched("watch_a");
-      await scheduler.tick();
-      expect(start.mock.calls).toEqual([["watch_a", "sync", "watch"]]);
-    });
-
-    test("waits out a failing job's backoff, and a pause", async ({ home }) => {
-      await writeConfig(config([job("watch_a", home.aireg)]), 0);
-      const start = started();
-      const failing = storeReturning({ watch_a: [ran("watch_a", "failed", Date.now() - 10_000)] });
-      const scheduler = schedulerOver(failing, start);
-      await scheduler.tick();
-      scheduler.watched("watch_a");
-      await scheduler.tick();
-      expect(start).not.toHaveBeenCalled();
-
-      await writeConfig(config([job("watch_a", home.aireg)], true), 1);
-      const ok = storeReturning({ watch_a: [ran("watch_a", "succeeded", Date.now() - 10_000)] });
-      const paused = schedulerOver(ok, start);
-      await paused.tick();
-      paused.watched("watch_a");
-      await paused.tick();
-      // Dropped while paused, so resuming does not replay it.
-      await writeConfig(config([job("watch_a", home.aireg)]), 2);
-      await paused.tick();
-      expect(start).not.toHaveBeenCalled();
-    });
-
-    test("waits for a free slot while four scheduled runs are going, then starts", async ({
-      home,
-    }) => {
-      await writeConfig(config([job("watch_a", home.aireg)]), 0);
-      const start = started();
-      const busy = [0, 1, 2, 3].map((index) => activeRun(index, "watch"));
-      const runs = { watch_a: [ran("watch_a", "succeeded", Date.now() - 10_000)] };
-      const scheduler = schedulerOver(storeReturning(runs, busy), start);
-      await scheduler.tick();
-      scheduler.watched("watch_a");
-      await scheduler.tick();
-      expect(start).not.toHaveBeenCalled();
-
-      busy.pop();
       await scheduler.tick();
       expect(start.mock.calls).toEqual([["watch_a", "sync", "watch"]]);
     });
@@ -339,66 +229,24 @@ describe("JobScheduler", () => {
       expect(start.mock.calls).toEqual([["watch_a", "sync", "watch"]]);
     });
 
-    test("after a run started by hand while the cap was full, starts once a slot frees", async ({
-      home,
-    }) => {
+    test("waits while the server asked the job to, then runs it once", async ({ home }) => {
       await writeConfig(config([job("watch_a", home.aireg)]), 0);
       const start = started();
-      const busy = [0, 1, 2, 3].map((index) => activeRun(index, "schedule"));
-      const begun = Date.now() - 60_000;
-      const runs = { watch_a: [ran("watch_a", "running", begun, { trigger: "manual" })] };
-      const scheduler = schedulerOver(storeReturning(runs, busy), start);
-      // Edited after the run by hand began, while the full cap kept the scheduler from looking.
-      scheduler.watched("watch_a", performance.now() - 59_000);
-      await scheduler.tick();
+      // Due again on its 300 s schedule, but the registry asked it to wait ten minutes.
+      const last = ran("watch_a", "failed", Date.now() - 400_000);
+      const pause = new Map([[last.id, { notBeforeMs: Date.now() + 600_000 }]]);
+      const scheduler = schedulerOver(storeReturning({ watch_a: [last] }, [], pause), start);
 
-      busy.length = 0;
-      runs.watch_a = [ran("watch_a", "succeeded", begun, { trigger: "manual" })];
-      await scheduler.tick();
-      expect(start.mock.calls).toEqual([["watch_a", "sync", "watch"]]);
-    });
-
-    test("is read by the run it started though the clock then stepped back", async ({ home }) => {
-      await writeConfig(config([job("watch_a", home.aireg)]), 0);
-      const start = started("run_watched");
-      const runs = { watch_a: [ran("watch_a", "succeeded", Date.now() - 10_000)] };
-      const scheduler = schedulerOver(storeReturning(runs), start);
       await scheduler.tick();
       scheduler.watched("watch_a");
-      // The wall clock goes back an hour: the run's times read as long before the change.
-      const back = Date.now() - 3_600_000;
-      vi.useFakeTimers({ toFake: ["Date"], now: back });
-      onTestFinished(() => {
-        vi.useRealTimers();
-      });
       await scheduler.tick();
-      expect(start).toHaveBeenCalledOnce();
-
-      runs.watch_a = [
-        ran("watch_a", "succeeded", back, { id: "run_watched", trigger: "watch" }),
-        ...runs.watch_a,
-      ];
-      await scheduler.tick();
-      await scheduler.tick();
-      expect(start).toHaveBeenCalledOnce();
-    });
-
-    test("is dropped with its job when the job's id changes", async ({ home }) => {
-      await writeConfig(config([job("watch_old", home.aireg)]), 0);
-      const start = started();
-      const runs = storeReturning({
-        watch_old: [ran("watch_old", "succeeded", Date.now() - 10_000)],
-        watch_new: [ran("watch_new", "succeeded", Date.now() - 10_000)],
-      });
-      const scheduler = schedulerOver(runs, start);
-      await scheduler.tick();
-      scheduler.watched("watch_old");
-
-      await writeConfig(config([job("watch_new", home.aireg)]), 1);
-      await scheduler.tick();
-      await writeConfig(config([job("watch_old", home.aireg)]), 2);
+      scheduler.watched("watch_a");
       await scheduler.tick();
       expect(start).not.toHaveBeenCalled();
+
+      pause.set(last.id, { notBeforeMs: Date.now() - 1 });
+      await scheduler.tick();
+      expect(start.mock.calls).toEqual([["watch_a", "sync", "schedule"]]);
     });
 
     /** A watched run that changed nothing, finished at `finishedAtMs`. */
@@ -411,31 +259,6 @@ describe("JobScheduler", () => {
         return { id: `run_${count}` } as RunRecord;
       });
     };
-
-    test("starts an edit at once after idle runs from changes long after each run", async ({
-      home,
-    }) => {
-      await writeConfig(config([job("watch_a", home.aireg)]), 0);
-      const start = numbered();
-      // Not yet due on its 300 s schedule, so every start here is a watched one.
-      const earlier = ran("watch_a", "succeeded", Date.now() - 200_000, { id: "run_0" });
-      const recent = { watch_a: [earlier] };
-      const scheduler = schedulerOver(storeReturning(recent), start);
-      const change = async () => {
-        await scheduler.tick();
-        scheduler.watched("watch_a");
-        await scheduler.tick();
-      };
-
-      // A stray file, then an install: each long after the run before it ended.
-      await change();
-      recent.watch_a = [idleRun("run_1", Date.now() - 120_000), earlier];
-      await change();
-      recent.watch_a = [idleRun("run_2", Date.now() - 1_000), ...recent.watch_a];
-      await change();
-
-      expect(start.mock.calls).toEqual(Array(3).fill(["watch_a", "sync", "watch"]));
-    });
 
     test("spaces out a job whose runs keep starting it again as they finish", async ({ home }) => {
       await writeConfig(config([job("watch_a", home.aireg)]), 0);

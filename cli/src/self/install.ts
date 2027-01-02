@@ -20,11 +20,14 @@ import { AiregError, ErrorCode } from "#core/errors.ts";
 import { writeAtomic } from "#core/fs/atomic.ts";
 import { isMissing } from "#core/fs/path.ts";
 import { canonical } from "#core/fs/realpath.ts";
+import { processAlive } from "#core/process.ts";
+import { executableFile } from "#core/product.ts";
 import {
   binDir,
   cliRoot,
   currentLink,
   shimPath,
+  stableBin,
   versionBin,
   versionDir,
 } from "#core/release/layout.ts";
@@ -33,6 +36,7 @@ import { ensureHome } from "#core/store/paths.ts";
 import { VERSION } from "#core/version.ts";
 
 const WINDOWS = process.platform === "win32";
+const MACOS = process.platform === "darwin";
 
 export async function installedVersion(env: NodeJS.ProcessEnv = process.env): Promise<string> {
   try {
@@ -47,26 +51,25 @@ export async function installedVersion(env: NodeJS.ProcessEnv = process.env): Pr
   return VERSION;
 }
 
-/**
- * The caller has already checked `bytes` against the signed sha256 and size.
- * A running executable cannot be written through on POSIX, so the write is renamed over it.
- */
-export async function installBinary(
-  version: string,
-  bytes: Uint8Array,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<string> {
-  const bin = versionBin(version, env);
+/** The installers' staging folders, each named by the process that owns it. */
+const STAGING = ".incoming-";
+
+/** Beside the versions, not in one, so a download cut short is never taken for an installed version. */
+export async function withStagingFolder(
+  env: NodeJS.ProcessEnv,
+  work: (folder: string) => Promise<void>,
+): Promise<void> {
+  const folder = join(cliRoot(env), `${STAGING}${process.pid}`);
   ensureHome(env);
-  await mkdir(versionDir(version, env), { recursive: true });
-  if (WINDOWS) {
-    const staged = `${bin}.${process.pid}.tmp`;
-    await writeAtomic(staged, bytes, EXECUTABLE);
-    await swapIn(staged, bin);
-  } else {
-    await writeAtomic(bin, bytes, EXECUTABLE);
+  // One already here was left by a killed process that had this pid.
+  await rm(folder, { recursive: true, force: true });
+  await mkdir(folder, { recursive: true });
+  try {
+    await work(folder);
+  } finally {
+    // The next update's sweep removes one that will not go now.
+    await rm(folder, { recursive: true, force: true }).catch(() => undefined);
   }
-  return await goLive(version, bin, env);
 }
 
 /** Windows refuses to rename over a running file but lets it be renamed, so it moves aside. */
@@ -95,6 +98,22 @@ async function goLive(version: string, bin: string, env: NodeJS.ProcessEnv): Pro
 async function activate(version: string, env: NodeJS.ProcessEnv): Promise<void> {
   await pointCurrent(version, env);
   await writeShims(version, env);
+  // Forward only, so the copy is always a build that hands off to `current`. Best effort: a stale
+  // copy still hands off, and none leaves the service on `current`.
+  if (MACOS && gte(version, VERSION)) await placeStable(version, env).catch(() => undefined);
+}
+
+/** Renamed over, never written through, so the kernel's signature cache never goes stale. */
+async function placeStable(version: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const stable = stableBin(env);
+  const staged = `${stable}.${process.pid}.tmp`;
+  try {
+    await copyFile(versionBin(version, env), staged, constants.COPYFILE_FICLONE);
+    await chmod(staged, EXECUTABLE);
+    await rename(staged, stable);
+  } finally {
+    await rm(staged, { force: true });
+  }
 }
 
 /**
@@ -139,7 +158,10 @@ async function sweepReplaced(dir: string): Promise<void> {
   }
 }
 
-/** A staged copy inside aireg's home is renamed into place; any other file is copied first. */
+/**
+ * The caller has already checked the file at `path`. One staged inside aireg's home is renamed into
+ * place, since POSIX cannot write through a running executable; any other is copied first.
+ */
 export async function installBinaryFrom(
   version: string,
   path: string,
@@ -180,6 +202,26 @@ export async function versionOnDisk(
   }
 }
 
+/** The newest version on disk that meets `needs`; a rollback keeps the one it left. */
+export async function installedAtLeast(
+  needs: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> {
+  for (const version of await listedVersions(env)) {
+    if (!gte(version, needs)) return undefined;
+    if (await versionOnDisk(version, env)) return version;
+  }
+  return undefined;
+}
+
+/** Points `current` at a version already on disk, checked as a fresh install is. */
+export async function switchTo(
+  version: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  await goLive(version, versionBin(version, env), env);
+}
+
 export async function previousInstalled(env: NodeJS.ProcessEnv = process.env): Promise<string> {
   const current = await installedVersion(env);
   const previous = (await listedVersions(env)).find((version) => version !== current);
@@ -212,16 +254,19 @@ export async function rollback(env: NodeJS.ProcessEnv = process.env): Promise<st
   return previous;
 }
 
-export function versionsToPrune(versions: readonly string[], keep = 2): string[] {
+function versionsToPrune(versions: readonly string[], keep = 2): string[] {
   return [...versions].sort((a, b) => (gte(a, b) ? -1 : 1)).slice(keep);
 }
 
 export async function pruneOld(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const current = await installedVersion(env);
-  // An installer killed mid-download leaves its staging folder behind; one that will not go
+  // A process killed mid-download or mid-copy leaves its staging behind; one that will not go
   // now is tried again on the next update.
+  const staged = `${executableFile()}.`;
   for (const entry of await readdir(cliRoot(env))) {
-    if (entry.startsWith(".incoming-")) {
+    const abandoned =
+      entry.startsWith(STAGING) && !processAlive(Number(entry.slice(STAGING.length)));
+    if (abandoned || (entry.startsWith(staged) && entry.endsWith(".tmp"))) {
       await rm(join(cliRoot(env), entry), { recursive: true, force: true }).catch(() => undefined);
     }
   }

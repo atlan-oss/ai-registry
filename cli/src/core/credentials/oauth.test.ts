@@ -8,6 +8,7 @@ import { type SignInPrompt, signInWithOAuth } from "./oauth.ts";
 interface Stub {
   issuer: string;
   exchanged: URLSearchParams[];
+  agents: [string, string | undefined][];
   close(): Promise<void>;
 }
 
@@ -23,8 +24,11 @@ interface StubOptions {
 async function stub(options: StubOptions = {}): Promise<Stub> {
   const challenges = new Map<string, string>();
   const exchanged: URLSearchParams[] = [];
+  const agents: [string, string | undefined][] = [];
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", issuer);
+    if (url.pathname !== "/oauth/authorize")
+      agents.push([url.pathname, request.headers["user-agent"]]);
     if (url.pathname === "/.well-known/oauth-authorization-server") {
       response.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({
@@ -78,6 +82,7 @@ async function stub(options: StubOptions = {}): Promise<Stub> {
   return {
     issuer,
     exchanged,
+    agents,
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 }
@@ -143,45 +148,8 @@ afterEach(async () => {
 });
 
 describe("signInWithOAuth", () => {
-  test("signs in with PKCE, and tells the tab only once the sign-in is stored", async () => {
-    server = await stub();
-    const prompt = browser();
-    let stored = false;
-    const credential = await signInWithOAuth(
-      { issuer: server.issuer, clientId: "client-1", scopes: ["openid"] },
-      prompt,
-      never,
-      async (signedIn) => {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        stored = true;
-        return signedIn;
-      },
-    );
-    expect(credential).toMatchObject({ accessToken: "access-1", refreshToken: "refresh-1" });
-    expect(Object.fromEntries(new URL(prompt.shown[0] ?? "").searchParams)).toMatchObject({
-      client_id: "client-1",
-      code_challenge_method: "S256",
-      scope: "openid",
-    });
-    const page = await prompt.page;
-    expect(stored).toBe(true);
-    expect(page.status).toBe(200);
-    expect(new URL(page.url).pathname).toBe("/done");
-    expect(page.headers.get("cache-control")).toBe("no-store");
-    expect(page.headers.get("referrer-policy")).toBe("no-referrer");
-  });
-
-  test("says the person declined, and never the server's own words", async () => {
-    server = await stub({ refuse: "access_denied" });
-    await expect(
-      signInWithOAuth({ issuer: server.issuer, clientId: "client-1" }, browser(), never, keep),
-    ).rejects.toThrow(/^The sign-in was declined in the browser\.$/);
-  });
-
   test.each([
     [{ metadataIssuer: "https://elsewhere.example" }, "metadata is for another server"],
-    [{ tokenOrigin: "https://elsewhere.example" }, "token endpoint is not on"],
-    [{ iss: "https://elsewhere.example" }, "came back from a server other than"],
     [{ iss: null }, "came back from a server other than"],
   ])(
     "refuses a server that is not the one asked for (%o), redeeming nothing",

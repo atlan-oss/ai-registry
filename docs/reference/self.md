@@ -29,11 +29,13 @@ Only an installed aireg updates itself. A build from source doesn't.
 | `--check` | Say whether a newer release is available, and install nothing. |
 | `--dry-run` | Print what would be installed, and install nothing. |
 | `--force` | Install the newest release even if it is already installed. |
-| `--rollback` | Go back to the version installed before this one. |
+| `--rollback` | Go back to the version installed before this one. A command whose adapter needs the newer version switches back to it. |
 
 ## aireg self uninstall
 
 Stops the daemon and turns autostart off, removes what your user scope installed in target folders, deletes the line the installer added to your shell startup files, and deletes `~/.aireg` and `~/.registry`, or `AIREG_HOME` and `AIREG_USER_SCOPE` if you set them. Files aireg didn't install are left alone.
+
+Before it deletes those folders, `uninstall` asks each adapter that has an `uninstall` hook to remove what it placed on this machine, such as hook files or entries in a tool's config. With `--dry-run`, the adapter reports what it would remove and removes nothing. An adapter that fails, or doesn't finish within 30 seconds, is reported in a warning, and the uninstall goes on without it.
 
 Projects keep their `.registry/` folder. To take aireg out of a project too, run `aireg remove --all` there first.
 
@@ -66,10 +68,10 @@ After an update, `current` is the version now installed, the same as `latest`. `
 `uninstall` prints:
 
 ```json
-{"ok": true, "data": {"action": "uninstalled", "dryRun": false, "daemon": true, "autostart": false, "links": ["/home/me/.claude/skills/engineering"], "startupFiles": ["/home/me/.profile", "/home/me/.zshenv"], "folders": ["/home/me/.registry", "/home/me/.aireg"], "kept": []}}
+{"ok": true, "data": {"action": "uninstalled", "dryRun": false, "daemon": true, "autostart": false, "links": ["/home/me/.claude/skills/engineering"], "startupFiles": ["/home/me/.profile", "/home/me/.zshenv"], "folders": ["/home/me/.registry", "/home/me/.aireg"], "kept": [], "adapters": [{"id": "acme", "removed": ["/home/me/.acme/hooks.json"]}]}}
 ```
 
-With `--dry-run`, `action` is `would-uninstall` and `dryRun` is `true`. `kept` lists what was left in place, such as a CLI the installer didn't put there, or a folder of yours that replaced one of aireg's links.
+With `--dry-run`, `action` is `would-uninstall` and `dryRun` is `true`. `kept` lists what was left in place, such as a CLI the installer didn't put there, or a folder of yours that replaced one of aireg's links. `adapters` has an entry for each adapter with an `uninstall` hook: its `id` and the paths it `removed`, or with `--dry-run` would remove. An entry with `error` says why the adapter could not, and its `removed` is empty.
 
 ## Exit status
 
