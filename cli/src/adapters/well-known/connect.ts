@@ -242,19 +242,28 @@ async function fetchOnce(
   }
   const landed = new URL(response.url || url.href);
   if (!isSecure(landed)) {
+    await discard(response);
     throw fail(
       "invalid",
       `${url.href} sent aireg to ${landed.href}, which has no transport security.`,
     );
   }
   if (failureFromStatus(response.status) === "unavailable") {
-    await response.body?.cancel().catch(() => {});
+    await discard(response);
     throw new Busy(response.status, retryAfterMs(response.headers));
   }
-  if (!response.ok) return { status: response.status, bytes: new Uint8Array() };
+  if (!response.ok) {
+    await discard(response);
+    return { status: response.status, bytes: new Uint8Array() };
+  }
   const bytes = await bodyWithin(response, limit, url);
   context.onBytes(bytes.byteLength);
   return { status: response.status, bytes };
+}
+
+/** An unread body keeps its connection open; the status already says what the caller needs. */
+async function discard(response: Response): Promise<void> {
+  await response.body?.cancel().catch(() => {});
 }
 
 /** Stops reading past `limit`, so a body is never held whole before its size is known. */
@@ -262,7 +271,7 @@ async function bodyWithin(response: Response, limit: number, url: URL): Promise<
   const tooLarge = () => fail("invalid", `${url.href} is larger than aireg reads.`);
   const declared = Number(response.headers.get("content-length") ?? Number.NaN);
   if (Number.isFinite(declared) && declared > limit) {
-    await response.body?.cancel().catch(() => {});
+    await discard(response);
     throw tooLarge();
   }
   if (response.body === null) return new Uint8Array();

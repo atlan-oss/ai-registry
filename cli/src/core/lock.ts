@@ -3,6 +3,7 @@ import { stringify } from "yaml";
 import { messageOf } from "#adapter/errors.ts";
 import { isRecord, textOf } from "#adapter/fields.ts";
 import { type ArtifactKind, isKind } from "#adapter/index.ts";
+import { setRecent } from "#adapter/lru.ts";
 import { isSafePath } from "#adapter/paths.ts";
 import { quoted } from "#adapter/text.ts";
 import { canonicalConfig, type SourceConfig } from "#core/adapter/identity.ts";
@@ -526,14 +527,19 @@ export async function readLock(roots: Pick<Roots, "scope" | "lock">): Promise<Lo
   }
   const key = `${roots.scope}\0${path}`;
   const kept = parsed.get(key);
-  if (kept?.text === text) return canonicalTargets(structuredClone(kept.lock));
+  if (kept?.text === text) {
+    setRecent(parsed, key, kept, PARSED_LIMIT);
+    return canonicalTargets(structuredClone(kept.lock));
+  }
   const lock = parseLock(text, path, roots.scope);
-  parsed.set(key, { text, lock: structuredClone(lock) });
+  setRecent(parsed, key, { text, lock: structuredClone(lock) }, PARSED_LIMIT);
   return canonicalTargets(lock);
 }
 
 /** The last parse per lock, reused while the text is unchanged; parsing YAML is the slow part. */
 const parsed = new Map<string, { text: string; lock: Lock }>();
+/** Well above the scopes a person syncs, so those stay parsed while one-off reads age out. */
+const PARSED_LIMIT = 64;
 
 /** Each target by its canonical id, so a lock aireg 0.1 wrote reads as this one writes it. */
 function canonicalTargets(lock: Lock): Lock {

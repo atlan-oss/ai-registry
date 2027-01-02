@@ -1,9 +1,12 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { beforeEach, describe, expect, vi } from "vitest";
 import { sha256Hex } from "#core/fs/hash.ts";
 import { releaseBinary } from "#core/product.ts";
 import { canonicalPayload, type ReleaseManifest } from "#core/release/manifest.ts";
 import { releasePlatform } from "#core/release/platform.ts";
 import type { ReleaseStamp } from "#core/release/stamp.ts";
+import { test } from "#test/kit/fixtures.ts";
 import { manifestDocument, RELEASE_ORIGIN, releaseSigner } from "#test/kit/release.ts";
 import { downloadRelease, resolveRelease } from "./release.ts";
 
@@ -65,7 +68,7 @@ beforeEach(() => {
 });
 
 describe("resolveRelease from the signed channel", () => {
-  test("reads the stable manifest and derives the artifact URL", async () => {
+  test("reads the stable manifest and derives the artifact URL", async ({ tmp }) => {
     const keys = releaseSigner();
     stub.stamp = keys.stamp;
     const manifest = manifestOf();
@@ -83,7 +86,9 @@ describe("resolveRelease from the signed channel", () => {
     });
     expect(seen).toEqual([MANIFEST]);
     expect(release.minimumVersion).toBe("0.1.0");
-    expect(await downloadRelease(release, $fetch)).toEqual(payload);
+    const path = join(tmp, "download");
+    await downloadRelease(release, path, $fetch);
+    expect(new Uint8Array(await readFile(path))).toEqual(payload);
     expect(seen).toEqual([MANIFEST, ARTIFACT]);
   });
 
