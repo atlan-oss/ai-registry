@@ -12,12 +12,14 @@ import {
   type TerminalRunState,
 } from "#core/run/model.ts";
 import {
+  type Digests,
   type Disposition,
   PUBLISH_DISPOSITIONS,
   PULL_DISPOSITIONS,
   type SyncItem,
 } from "#core/sync/model.ts";
-import { operation, type SyncOperation } from "#core/sync/policy.ts";
+import { operation, type SyncOperation, type SyncPolicy } from "#core/sync/policy.ts";
+import { YOURS_IN_USE } from "#core/sync/yours.ts";
 import type { Loaded } from "#engine/scope/load.ts";
 import { shadowedByYours } from "./claim.ts";
 import { type OriginOutcome, surveyOrigins } from "./origins.ts";
@@ -33,6 +35,8 @@ export interface SyncOutcome {
   failure?: { code: string; retryable: boolean };
   /** Why it is in this state, or the adapter's words on a refusal. */
   detail?: string;
+  /** How a send settled once the source answered; the counts follow it over the plan. */
+  settled?: ItemOutcome;
 }
 
 /** Keyed by `artifactKey`, and wins over the policy for that one artifact only. */
@@ -117,6 +121,7 @@ export function classify(input: ClassifyInput): Classified {
   const outcomes = new Map<string, SyncOutcome>();
   const writes = new Set<string>();
   let mutates = false;
+  const policy = policyFor(mode, job.policy);
   // Unless the job claims copies, a folder of yours wins over a registry's of the same name.
   const shadowed = job.policy.claim === "on" ? new Set<string>() : shadowedByYours(scan);
   for (const item of scan.items) {
@@ -127,7 +132,7 @@ export function classify(input: ClassifyInput): Classified {
         kind: item.kind,
         disposition: item.disposition,
         operation: "ignore",
-        detail: "a folder of yours with this name is in use",
+        detail: YOURS_IN_USE,
       });
       continue;
     }
@@ -137,7 +142,7 @@ export function classify(input: ClassifyInput): Classified {
     if (owner !== undefined && owner !== registry) continue;
     if (!relevant(mode, item.disposition)) continue;
     const chosen = withoutPublishing(
-      withLocalRemoval(item, decide(job, overrides, item, item.disposition)),
+      withLocalRemoval(item, decide(policy, overrides, item, item.disposition, item.digests)),
       publishable(item.kind),
     );
     outcomes.set(artifactKey(item.kind, item.name), decided(item, chosen));
@@ -153,7 +158,7 @@ export function classify(input: ClassifyInput): Classified {
   return { outcomes, writes, mutates };
 }
 
-const LOCAL_WRITES: readonly SyncOperation[] = ["pull", "remove-local", "forget"];
+export const LOCAL_WRITES: readonly SyncOperation[] = ["pull", "remove-local", "forget"];
 
 function selected(scoped: Scoped, kind: ArtifactKind, name: string): boolean {
   return scoped === undefined || scoped.has(artifactKey(kind, name));
@@ -169,6 +174,11 @@ interface Classified {
 
 /** `undefined` is everything the job covers; otherwise the keys `scopedKeys` reached. */
 export type Scoped = ReadonlySet<string> | undefined;
+
+// A pull-only run sends nothing up, so a conflict waits for a person whatever the job says.
+function policyFor(mode: RunMode, policy: SyncPolicy): SyncPolicy {
+  return mode === "pull" ? { ...policy, supersede: "off" } : policy;
+}
 
 function relevant(mode: RunMode, disposition: Disposition): boolean {
   if (mode === "sync" || disposition === "conflict" || disposition === "unknown") return true;
@@ -193,12 +203,13 @@ function withLocalRemoval(item: SyncItem, chosen: SyncOperation): SyncOperation 
 }
 
 function decide(
-  job: ScopeWork,
+  policy: SyncPolicy,
   overrides: Overrides,
   { kind, name }: { kind: ArtifactKind; name: string },
   disposition: Disposition,
+  digests?: Digests,
 ) {
-  return overrides.get(artifactKey(kind, name)) ?? operation(disposition, job.policy);
+  return overrides.get(artifactKey(kind, name)) ?? operation(disposition, policy, digests);
 }
 
 function decided(item: SyncItem, operation: SyncOperation): SyncOutcome {
@@ -243,7 +254,10 @@ function adopt(
     // on this, so it is skipped rather than reported every run.
     const chosen = takesNone
       ? "ignore"
-      : withoutPublishing(decide(job, overrides, candidate, "adopt"), publishable(candidate.kind));
+      : withoutPublishing(
+          decide(job.policy, overrides, candidate, "adopt"),
+          publishable(candidate.kind),
+        );
     outcomes.push({
       artifact: candidate.name,
       kind: candidate.kind,
@@ -257,7 +271,7 @@ function adopt(
 
 export function summarizeExecution(outcomes: SyncOutcome[]): SyncExecution {
   const failed = outcomes.filter(({ failure }) => failure !== undefined).length;
-  const settled = outcomes.map(({ operation: item }) => outcomeOf(item));
+  const settled = outcomes.map((outcome) => outcome.settled ?? outcomeOf(outcome.operation));
   const changed = settled.filter((outcome) => outcome === "changed").length;
   const attention = settled.filter((outcome) => outcome === "attention").length;
   const skipped = settled.filter(

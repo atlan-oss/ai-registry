@@ -27,7 +27,9 @@ import { engineFromUnknown } from "#core/engines.ts";
 import { bindAdapter } from "#core/hook/bind.ts";
 import { aKind, KIND_SPECS } from "#core/kinds.ts";
 import { withLease } from "#core/lease/lease.ts";
+import { currentRun } from "#core/run/attribution.ts";
 import { adapterCacheDir, ensureHome } from "#core/store/paths.ts";
+import { userAgent } from "#core/user-agent.ts";
 import { type SourceConfig, sourceKey } from "./identity.ts";
 import { adapterFor, limitsFor } from "./load.ts";
 
@@ -45,9 +47,14 @@ export interface DeclaredSource {
 }
 
 /** What the host does for an adapter: a cache folder and one writer per key, across processes. */
-export function hostServices(id: string): Pick<SourceContext, "limits" | "cacheDir" | "exclusive"> {
+export function hostServices(
+  id: string,
+): Pick<SourceContext, "limits" | "cacheDir" | "exclusive" | "userAgent" | "run"> {
+  const attribution = currentRun();
   return {
     limits: limitsFor(id),
+    userAgent: userAgent(),
+    ...(attribution === undefined ? {} : { run: attribution }),
     cacheDir: () => {
       ensureHome();
       return adapterCacheDir(id);
@@ -61,6 +68,8 @@ export interface ConnectOptions {
   credential?: Credential | undefined;
   signal?: AbortSignal | undefined;
   onBytes?: ((count: number) => void) | undefined;
+  /** The scope's targets for the run, for an adapter whose listing depends on them. */
+  targets?: readonly string[] | undefined;
 }
 
 export interface ConnectedSource {
@@ -80,6 +89,8 @@ export async function connectSource(
     credential: options.credential,
     signal: options.signal ?? new AbortController().signal,
     onBytes: options.onBytes ?? (() => {}),
+    // A copy, so an adapter cannot reorder the manifest aireg writes back.
+    ...(options.targets === undefined ? {} : { targets: [...options.targets] }),
     ...hostServices(adapter.id),
   });
   return { adapter, handle, key };

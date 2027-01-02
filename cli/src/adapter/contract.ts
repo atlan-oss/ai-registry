@@ -30,7 +30,7 @@ export interface Artifact {
   envelope: Envelope;
   /** A client view of a namespace, never a kind on the wire. */
   group?: string | undefined;
-  /** As npm `engines`: the oldest aireg that can install this artifact. */
+  /** In `aireg`, the oldest aireg that can install this artifact. */
   engines?: { aireg?: string } | undefined;
   /** One per `envelope.files` entry. */
   files: readonly FileRef[];
@@ -200,6 +200,19 @@ export interface SourceLimits {
   timeoutSetting?: string | undefined;
 }
 
+/**
+ * The job run a connection serves, for an adapter to name on requests to its own backend:
+ * a User-Agent comment, `(schedule; pull+publish+prune)`, and a W3C `traceparent`.
+ */
+export interface RunAttribution {
+  /** `manual`, or `schedule`, `startup` or `watch` from the daemon; treat any other as `manual`. */
+  readonly trigger: string;
+  /** The job's step kinds, composites expanded, each once: config text, so not header-safe as is. */
+  readonly steps: readonly string[];
+  /** The run id's UUID as 32 lowercase hex, which a W3C `traceparent` carries as its trace id. */
+  readonly traceId: string;
+}
+
 export interface SourceContext {
   source: ResolvedSource;
   credential: Credential | undefined;
@@ -209,6 +222,18 @@ export interface SourceContext {
   limits: SourceLimits;
   /** Keeps run counters honest whatever transport the adapter uses. */
   onBytes: (count: number) => void;
+  /**
+   * The User-Agent aireg sends, such as `aireg/0.2.0 (darwin 25.6.0; arm64) node/24.11.0`, for an adapter
+   * to send on its own requests, alone or followed by its own product token. Absent on older aireg.
+   */
+  userAgent?: string | undefined;
+  /** Absent outside a job run, and on older aireg. */
+  run?: RunAttribution | undefined;
+  /**
+   * The scope's targets for this run, as aireg chose them, without an entry's own targets.
+   * Absent on older aireg, on the `add` probe and where no targets are read.
+   */
+  targets?: readonly string[] | undefined;
   /** This adapter's own folder, kept between runs and made on first ask; deleting it costs a refetch. */
   cacheDir(): string;
   /** Waits until no other aireg process holds `key`, then runs `run`: one writer per folder, say. */
@@ -288,6 +313,8 @@ export interface PublishResult {
   refused?: readonly PublishRefusal[] | undefined;
   /** Only under `partial`: changes neither refused nor live yet, so not to resend. */
   held?: readonly PublishHold[] | undefined;
+  /** Positions of changes the source already held at these exact bytes, so nothing was written. */
+  unchangedAt?: readonly number[] | undefined;
 }
 
 export interface UnpublishInput {
@@ -326,12 +353,28 @@ export interface OAuthClient {
   ports?: readonly number[] | undefined;
 }
 
+/** The registry a sign-in turned out to be for, such as the organization picked in the browser. */
+export interface SignedInRegistry {
+  /** What to call it; aireg adds a number when the name is taken. */
+  name: string;
+  /** The `config:` that selects it at the adapter's `address`. */
+  config: Readonly<Record<string, string>>;
+}
+
 /** aireg stores the credential and hands it back on connect. */
 export interface SourceAuth {
+  /**
+   * Where `aireg auth login <adapter id>` signs in when no registry has that name. aireg then
+   * declares the `registry` that `login` returns.
+   */
+  readonly address?: string;
   /** Exchanges a token, or runs its own flow, for a credential; identity is absent if unknown. */
-  login(
-    context: LoginContext,
-  ): Promise<{ credential: Credential; identity?: Identity | undefined }>;
+  login(context: LoginContext): Promise<{
+    credential: Credential;
+    identity?: Identity | undefined;
+    /** Read only for a sign-in at `address`. */
+    registry?: SignedInRegistry | undefined;
+  }>;
   /** Only for a credential that expires. A token an operator issued does not. */
   refresh?(endpoint: string, credential: Credential, signal: AbortSignal): Promise<Credential>;
   /** On sign-out, or when a new sign-in replaces the credential. */
@@ -365,6 +408,23 @@ export interface Readiness {
   ok: boolean;
   /** What was found, or what to do about it. */
   detail: string;
+  /** A command that fixes it, which `aireg doctor` prints; several joined with ` && `. */
+  fix?: string;
+}
+
+/** What `aireg self uninstall` gives `uninstall`, before it deletes aireg's folders. */
+export interface UninstallContext {
+  /** Report what would be removed, and remove nothing. */
+  dryRun: boolean;
+  /** Aborted when aireg stops waiting; the uninstall goes on without this adapter. */
+  signal: AbortSignal;
+  /** This adapter's own folder, as `SourceContext.cacheDir` names it; it may not exist. */
+  cacheDir: string;
+}
+
+export interface UninstallResult {
+  /** Absolute paths removed, or under `dryRun` the ones that would be. */
+  removed: readonly string[];
 }
 
 /** Write it with `defineAdapter`. */
@@ -389,7 +449,14 @@ export interface SourceAdapter {
    * registry's name; `instead` is a lowercase clause in which `{how}` is the command to run.
    */
   readonly readOnly?: { message: string; instead: string };
+  /** In `aireg`, the oldest aireg that can run this adapter; an older one updates itself first. */
+  readonly engines?: { readonly aireg?: string };
   /** What this adapter needs present before it can serve anything. */
   ready?(): Promise<readonly Readiness[]>;
+  /**
+   * Removes what this adapter placed outside aireg's folders, such as hooks or config entries.
+   * A failure or timeout is reported and the uninstall goes on; older aireg never calls it.
+   */
+  uninstall?(context: UninstallContext): Promise<UninstallResult>;
   connect(context: SourceContext): Promise<SourceHandle>;
 }

@@ -6,7 +6,15 @@ import { nullLogger } from "#core/log/logger.ts";
 import type { Logger } from "#core/log/model.ts";
 import { ACTIVE_RUN_STATES, isActive, type RunTrigger } from "#core/run/model.ts";
 import { MAX_PAGE_SIZE, type RunStore } from "#core/run/store.ts";
-import { dueAt, isFailing, QUIET_LOOKBACK, retryBackoff, watchDueAt } from "./failure.ts";
+import {
+  dueAt,
+  isFailing,
+  QUIET_LOOKBACK,
+  retryBackoff,
+  type SchedulingStore,
+  watchDueAt,
+  withScheduling,
+} from "./failure.ts";
 import type { SyncRunner } from "./runner.ts";
 import { JobWatcher, type JobWatcherOptions, MAX_WAIT_MS } from "./watcher.ts";
 
@@ -30,8 +38,9 @@ interface Deferral {
 export class JobScheduler {
   #timer: ReturnType<typeof setInterval> | undefined;
   #ticking = false;
+  #holds = 0;
   readonly #deferred = new Map<string, Deferral>();
-  readonly #runs: RunStore;
+  readonly #runs: RunStore & SchedulingStore;
   readonly #runner: SyncRunner;
   readonly #log: Logger;
   readonly #steadyKinds: () => Promise<ReadonlySet<string>>;
@@ -45,7 +54,7 @@ export class JobScheduler {
   #config: { stamp: string; value: RegistryConfig } | undefined;
 
   constructor(
-    runs: RunStore,
+    runs: RunStore & SchedulingStore,
     runner: SyncRunner,
     log: Logger = nullLogger(),
     steadyKinds: () => Promise<ReadonlySet<string>> = steadyStepKinds,
@@ -72,6 +81,17 @@ export class JobScheduler {
     this.#timer = setInterval(() => void this.tick(), TICK_MS);
   }
 
+  /** Starts no scheduled run until the returned function is called; changes seen meanwhile wait. */
+  hold(): () => void {
+    this.#holds += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.#holds -= 1;
+    };
+  }
+
   stop(): void {
     if (this.#timer !== undefined) clearInterval(this.#timer);
     this.#timer = undefined;
@@ -96,7 +116,7 @@ export class JobScheduler {
         const job = config.jobs.find((entry) => entry.id === id);
         if (config.paused || job?.schedule.enabled !== true) this.#changed.delete(id);
       }
-      if (config.paused) return;
+      if (config.paused || this.#holds > 0) return;
       if (this.#scheduledRunsGoing() >= MAX_SCHEDULED_RUNS) return;
       const steady = await this.#steadyKinds();
       const now = Date.now();
@@ -153,7 +173,10 @@ export class JobScheduler {
     now: number,
   ): { at: number; trigger: RunTrigger; selfStarted?: boolean } | undefined {
     if ((this.#deferred.get(job.id)?.nextAttemptAtMs ?? 0) > now) return undefined;
-    const recent = this.#runs.list({ jobId: job.id, limit: QUIET_LOOKBACK });
+    const recent = withScheduling(
+      this.#runs,
+      this.#runs.list({ jobId: job.id, limit: QUIET_LOOKBACK }),
+    );
     const latest = recent.at(0);
     if (latest !== undefined && this.#began.get(job.id)?.runId !== latest.id) {
       // From its own record, since a full cap can keep this from seeing it for a while.

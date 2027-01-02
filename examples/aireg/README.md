@@ -8,8 +8,8 @@ registry of their own. It was made with the CLI it documents, the way any regist
 ```
 registry.json                                      slug ai-registry
 index.json
-artifacts/aireg/skill/aireg-new/0.2.1/SKILL.md     set up a registry: create it, add skills, release, gate pull requests, hand it over
-artifacts/aireg/skill/aireg-add/0.1.2/SKILL.md     find, read, install and update from a registry, and check installs in CI
+artifacts/aireg/skill/aireg-new/0.3.0/SKILL.md     set up a registry: create it, add skills, release, gate pull requests, hand it over
+artifacts/aireg/skill/aireg-add/0.1.4/SKILL.md     find, read, install and update from a registry, check installs in CI, and see why background sync misbehaves
 artifacts/aireg/skill/aireg-publish/0.1.2/SKILL.md publish a skill, release its next version, or publish a project's skills from CI
 ```
 
@@ -19,7 +19,7 @@ Claude Code they appear as `/aireg-new`, `/aireg-add` and `/aireg-publish`, and 
 `publish` they replace are archived.
 
 ```sh
-aireg registry add github.com/atlanai/ai-registry --path examples/aireg -g
+aireg registry add github.com/atlan-oss/ai-registry --path examples/aireg -g
 aireg add ai-registry/aireg -g
 ```
 

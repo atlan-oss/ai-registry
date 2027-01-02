@@ -14,7 +14,7 @@ aireg skill bump <name> [patch | minor | major | <version>] [--namespace <namesp
 
 ## Description
 
-aireg has one command for each kind of artifact. `skill`, `agent`, `semantic_model` and `mcp` (for the `mcp_server` kind) are always there. In a registry whose `registry.json` lists its kinds, the commands are those kinds instead. A kind named like one of aireg's own commands, such as `status`, gets no command of its own, and aireg warns about it.
+aireg has one command for each kind of artifact. `skill`, `agent`, `semantic_model` and `mcp` (for the `mcp_server` kind) are always there. In a registry whose `registry.json` lists its kinds, the commands are those kinds instead. A kind named like one of aireg's own commands, such as `status`, gets no command of its own, and aireg warns about it. An installed adapter can add actions of its own beside `new` and `bump`, and `aireg <kind> --help` lists them. On a kind aireg always has, they also work in a registry that does not list it.
 
 ### new
 
@@ -149,7 +149,7 @@ A skill or agent copied or adapted from another release can say which one with a
   "digest": "sha256:9cf62f496323323fae1dd9a27181de692a9dcfd8d2151d52bd1c3d36bfec6834" }] }
 ```
 
-aireg keeps the edge but does not follow it: it does not affect what installs, and the source's status does not carry over. A version without one has unknown lineage. [`examples/fork-registry`](https://github.com/atlanai/ai-registry/tree/main/examples/fork-registry) shows a fork from another registry and a copy within one.
+aireg keeps the edge but does not follow it: it does not affect what installs, and the source's status does not carry over. A version without one has unknown lineage. [`examples/fork-registry`](https://github.com/atlan-oss/ai-registry/tree/main/examples/fork-registry) shows a fork from another registry and a copy within one.
 
 ### Version status
 

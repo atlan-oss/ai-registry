@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { readFile, readlink, stat } from "node:fs/promises";
+import { readFile, readlink, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect } from "vitest";
 import { launchArgv } from "#core/release/launch.ts";
 import { currentLink, shimPath, versionBin } from "#core/release/layout.ts";
-import { standaloneShim } from "#core/release/shim.ts";
 import { test } from "#test/kit/fixtures.ts";
-import { installBinary, installedVersion } from "./install.ts";
+import { installBinaryFrom, installedVersion, withStagingFolder } from "./install.ts";
 
 /** The announcement proves the kernel has exec'd this inode before the replacement lands. */
 function blockingScript(version: string): Uint8Array {
@@ -14,6 +14,19 @@ function blockingScript(version: string): Uint8Array {
 
 function versionScript(version: string): Uint8Array {
   return new TextEncoder().encode(`#!/bin/sh\necho "${version}"\n`);
+}
+
+async function installBinary(
+  version: string,
+  bytes: Uint8Array,
+  env: NodeJS.ProcessEnv,
+): Promise<string> {
+  await withStagingFolder(env, async (folder) => {
+    const staged = join(folder, "staged");
+    await writeFile(staged, bytes);
+    await installBinaryFrom(version, staged, env);
+  });
+  return versionBin(version, env);
 }
 
 function run(
@@ -78,32 +91,6 @@ describe.skipIf(process.platform === "win32")("replacing a running executable", 
     expect(await readlink(currentLink(env))).toBe("0.2.0");
     // The shim is the stable name on PATH and needs no Node to reach the target.
     expect(await run(shimPath(env), [], { PATH: process.env.PATH, ...env })).toBe("0.2.0");
-  });
-
-  test("writes the same shim the installer writes, so neither clobbers the other", async ({
-    tmp,
-  }) => {
-    const home = tmp;
-    const env = { AIREG_HOME: home };
-
-    await installBinary("0.1.0", versionScript("0.1.0"), env);
-    expect(await readFile(shimPath(env), "utf8")).toBe(standaloneShim());
-  });
-});
-
-describe("launchArgv", () => {
-  test("spawns a standalone executable directly, and a script through its runtime", () => {
-    expect(launchArgv("/home/u/.aireg/cli/0.2.0/aireg", ["--version"])).toEqual({
-      command: "/home/u/.aireg/cli/0.2.0/aireg",
-      args: ["--version"],
-    });
-    expect(launchArgv("/repo/cli/bin/aireg.mjs", ["x"], "/usr/bin/node")).toEqual({
-      command: "/usr/bin/node",
-      args: ["--disable-warning=ExperimentalWarning", "/repo/cli/bin/aireg.mjs", "x"],
-    });
-    expect(launchArgv("/repo/cli/src/main.ts", [], "/usr/bin/node").args).toContain(
-      "--experimental-strip-types",
-    );
   });
 });
 

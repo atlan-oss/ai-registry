@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
+import { type FileHandle, open } from "node:fs/promises";
+import { EXECUTABLE } from "#adapter/files.ts";
 import { AiregError, ErrorCode } from "#core/errors.ts";
 import { sha256Hex } from "#core/fs/hash.ts";
 import { NAME, releaseBinary } from "#core/product.ts";
-import { VERSION } from "#core/version.ts";
+import { userAgent } from "#core/user-agent.ts";
 import {
   artifactNamed,
   MAX_MANIFEST_BYTES,
@@ -60,27 +63,79 @@ export async function downloadArtifact(
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const bytes = await fetchOriginBytes(plan.url, plan.size, $fetch, signal);
-  if (bytes.byteLength !== plan.size)
-    throw new AiregError(`The download of ${plan.name} is the wrong size.`, {
-      code: ErrorCode.Integrity,
-    });
-  if (sha256Hex(bytes) !== plan.sha256)
-    throw new AiregError(`The download of ${plan.name} failed its checksum.`, {
-      code: ErrorCode.Integrity,
-    });
+  assertPlanned(plan, bytes.byteLength, sha256Hex(bytes));
   return bytes;
 }
 
-/** Refuses redirects: following one turns a derived URL back into an arbitrary-URL fetch. */
+/**
+ * Streamed to `path`, which must not exist yet, so a release binary is never held in memory.
+ * A failure can leave part of the file there, so the caller lands it only once this returns.
+ */
+export async function downloadArtifactTo(
+  plan: ManifestPlan,
+  path: string,
+  $fetch: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<void> {
+  const hash = createHash("sha256");
+  const file = await open(path, "wx", EXECUTABLE);
+  try {
+    const size = await readOrigin(plan.url, plan.size, $fetch, signal, async (chunk) => {
+      hash.update(chunk);
+      await writeAll(file, chunk);
+    });
+    assertPlanned(plan, size, hash.digest("hex"));
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+}
+
+/** One write may take only part of a chunk. */
+async function writeAll(file: FileHandle, chunk: Uint8Array): Promise<void> {
+  for (let at = 0; at < chunk.byteLength; ) {
+    at += (await file.write(chunk, at, chunk.byteLength - at)).bytesWritten;
+  }
+}
+
+function assertPlanned(plan: ManifestPlan, size: number, sha256: string): void {
+  if (size !== plan.size)
+    throw new AiregError(`The download of ${plan.name} is the wrong size.`, {
+      code: ErrorCode.Integrity,
+    });
+  if (sha256 !== plan.sha256)
+    throw new AiregError(`The download of ${plan.name} failed its checksum.`, {
+      code: ErrorCode.Integrity,
+    });
+}
+
 export async function fetchOriginBytes(
   url: string,
   limit: number,
   $fetch: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  await readOrigin(url, limit, $fetch, signal, (chunk) => {
+    chunks.push(chunk);
+  });
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+/**
+ * Hands on each chunk as it arrives and returns the size.
+ * Refuses redirects: following one turns a derived URL back into an arbitrary-URL fetch.
+ */
+async function readOrigin(
+  url: string,
+  limit: number,
+  $fetch: typeof fetch,
+  signal: AbortSignal | undefined,
+  take: (chunk: Uint8Array) => void | Promise<void>,
+): Promise<number> {
   signal?.throwIfAborted();
   const response = await $fetch(url, {
-    headers: { Accept: "application/octet-stream", "User-Agent": `${NAME}/${VERSION}` },
+    headers: { Accept: "application/octet-stream", "User-Agent": userAgent() },
     redirect: "error",
     ...(signal === undefined ? {} : { signal }),
   });
@@ -96,7 +151,7 @@ export async function fetchOriginBytes(
   }
   if (response.body === null) {
     signal?.throwIfAborted();
-    return new Uint8Array();
+    return 0;
   }
   const reader = response.body.getReader();
   const abort = (): void => {
@@ -104,8 +159,6 @@ export async function fetchOriginBytes(
     void reader.cancel(signal?.reason).catch(() => {});
   };
   signal?.addEventListener("abort", abort, { once: true });
-  // Sized by the declared length so a release binary is not held twice, as chunks and joined.
-  let bytes = new Uint8Array(Number.isFinite(declared) && declared >= 0 ? declared : 64 * 1024);
   let size = 0;
   try {
     for (;;) {
@@ -115,19 +168,12 @@ export async function fetchOriginBytes(
       if (done) break;
       if (size + value.byteLength > limit)
         throw new AiregError(`${url} is over its limit.`, { code: ErrorCode.Integrity });
-      if (size + value.byteLength > bytes.byteLength) {
-        const grown = new Uint8Array(
-          Math.min(limit, Math.max(size + value.byteLength, bytes.byteLength * 2)),
-        );
-        grown.set(bytes.subarray(0, size));
-        bytes = grown;
-      }
-      bytes.set(value, size);
+      await take(value);
       size += value.byteLength;
     }
-    return size === bytes.byteLength ? bytes : bytes.slice(0, size);
+    return size;
   } catch (error) {
-    // The read's own error is the one to report.
+    // The error that ended the read is the one to report.
     await reader.cancel(error).catch(() => {});
     throw error;
   } finally {

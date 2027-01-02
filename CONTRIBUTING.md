@@ -6,7 +6,7 @@ Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Report s
 
 ## Ways to contribute
 
-- **Report a bug or ask for a feature** by [opening an issue](https://github.com/atlanai/ai-registry/issues/new/choose). For a bug, include `aireg --version`, your OS, the coding agents involved and the steps to reproduce it.
+- **Report a bug or ask for a feature** by [opening an issue](https://github.com/atlan-oss/ai-registry/issues/new/choose). For a bug, include `aireg --version`, your OS, the coding agents involved and the steps to reproduce it.
 - **Fix the docs.** Small fixes can go straight to a pull request.
 - **Propose a spec change.** Open a feature request first, with **File spec or schemas** as the area; see [Spec changes](#spec-changes).
 - **Ask a question** by opening an issue.
@@ -61,7 +61,7 @@ The schemas in `cli/schema/` are generated. Edit the definitions under `cli/scri
 
 `THIRD_PARTY_NOTICES.txt` is generated too. After changing production dependencies or the Bun version, run `pnpm run notices`. CI runs `pnpm run notices --check`, which fails on a stale file or a license outside the allowlist.
 
-Add a test that fails without your change and passes with it, written against the public interface.
+A bug fix comes with a regression test that fails without the fix, and new user-visible behavior comes with one test where a user sees it, usually through the built CLI. Refactors and docs changes need no new test. [What to test](cli/ARCHITECTURE.md#what-to-test) says what to cover and what to leave out.
 
 Opt in to local pre-push checks with `git config core.hooksPath .githooks`; this replaces `.git/hooks` for this clone. The hook runs the typecheck and changed-file lint, requires a clean `cli/` working tree, and accepts only the checked-out commit. Set `LINT_BASE` to override the default comparison base, `origin/main`.
 
@@ -82,11 +82,11 @@ All of these use only the standard library, but `check_schemas.py` validates the
 
 ```sh
 python3 -m pip install -r docs/requirements.txt
-mkdocs serve             # preview at http://127.0.0.1:8000/ai-registry/
+mkdocs serve             # preview at http://127.0.0.1:8000/
 mkdocs build --strict    # what CI runs
 ```
 
-Set `DOCS_SITE_URL=http://127.0.0.1:8000/` to serve at the root instead. The figures in `docs/assets/` come from `python3 tools/build_figures.py`. Edit the script, not the SVGs, and check the output with `--check`. The site publishes `spec/file-spec.md` and `spec/schemas/README.md` from `spec/` at build time, through the hooks in `tools/docs_hooks.py`, so don't copy them into `docs/`. Link to them with a relative path such as `../spec/file-spec.md`; a link to any other file outside `docs/` becomes a link to it on GitHub.
+The figures in `docs/assets/` come from `python3 tools/build_figures.py`. Edit the script, not the SVGs, and check the output with `--check`. The site publishes `spec/file-spec.md` and `spec/schemas/README.md` from `spec/` at build time, through the hooks in `tools/docs_hooks.py`, so don't copy them into `docs/`. Link to them with a relative path such as `../spec/file-spec.md`; a link to any other file outside `docs/` becomes a link to it on GitHub.
 
 An install pin such as `AIREG_VERSION=0.1.4` in a documentation code block names the version in `cli/package.json`. `python3 tools/check_pins.py` checks these pins, and CI runs it, so a release that changes the version moves the documentation pins with it. Published skill versions are immutable and retain their release-time install pins.
 
