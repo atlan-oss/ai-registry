@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { setKeys } from "./toml.ts";
+import { readTable, setKeys } from "./toml.ts";
 
 const PLUGIN = ["plugins", "sales@acme-prod"];
 const HEADING = '[plugins."sales@acme-prod"]';
@@ -31,5 +31,24 @@ describe("TOML tables", () => {
         `sets ${HEADING} other than under its own heading`,
       );
     }
+  });
+
+  test("reads `__proto__` as a key like any other", () => {
+    const root = readTable("__proto__ = [1]\nok = 1\n", []) ?? {};
+    expect(Object.entries(root)).toEqual([
+      ["__proto__", [1]],
+      ["ok", 1],
+    ]);
+    const text = '[p]\n__proto__ = "x"\nok = 1\n\n[q]\nok = 1\n\n[q.__proto__]\npolluted = true\n';
+    expect(Object.entries(readTable(text, ["p"]) ?? {})).toEqual([
+      ["__proto__", "x"],
+      ["ok", 1],
+    ]);
+    const q = readTable(text, ["q"]) ?? {};
+    expect(Object.entries(q)).toEqual([
+      ["ok", 1],
+      ["__proto__", { polluted: true }],
+    ]);
+    expect(q.polluted).toBeUndefined();
   });
 });

@@ -48,12 +48,14 @@ export function readTable(text: string, at: readonly string[]): TomlTable | unde
   const { start, entries } = span(text, at);
   const children = childTables(text, at);
   if (start < 0 && children.length === 0) return undefined;
-  const out: TomlTable = {};
-  for (const { start: first, end, entry } of entries) {
-    out[entry.keys[0]] = end - first === 1 ? parseValue(entry.raw) : null;
-  }
-  for (const key of children) out[key] = readTable(text, [...at, key]) ?? {};
-  return out;
+  // Built from entries, so a key such as `__proto__` is only ever a key.
+  return Object.fromEntries([
+    ...entries.map(({ start: first, end, entry }) => [
+      entry.keys[0],
+      end - first === 1 ? parseValue(entry.raw) : null,
+    ]),
+    ...children.map((key) => [key, readTable(text, [...at, key]) ?? {}]),
+  ]);
 }
 
 /** The keys of the tables headed directly under `at`, in file order. */
@@ -70,14 +72,14 @@ function childTables(text: string, at: readonly string[]): string[] {
 /** Single-line keys before the first heading. Read only. */
 function readRoot(text: string): TomlTable {
   checked(text);
-  const out: TomlTable = {};
+  const out: [string, TomlValue | null][] = [];
   for (const { start, end, heading, entry } of statements(text.split(/\r?\n/))) {
     if (heading !== undefined) break;
     const [key, ...dotted] = entry?.keys ?? [];
     if (entry === undefined || key === undefined || dotted.length > 0) continue;
-    out[key] = end - start === 1 ? parseValue(entry.raw) : null;
+    out.push([key, end - start === 1 ? parseValue(entry.raw) : null]);
   }
-  return out;
+  return Object.fromEntries(out);
 }
 
 function checked(text: string): void {
