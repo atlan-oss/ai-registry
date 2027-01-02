@@ -24,17 +24,19 @@ The rest of this guide is written for a POSIX shell. On Windows, run it in Git B
 
 ### Verify a download
 
-Each [release](https://github.com/atlanai/ai-registry/releases) lists the sha256 of every file in `SHA256SUMS`, and carries a build provenance attestation that the release workflow signed. To check a binary you download yourself, such as `aireg-linux-amd64`, compare it with `SHA256SUMS`, then verify its attestation with the [GitHub CLI](https://cli.github.com/):
+Each [release](https://github.com/atlan-oss/ai-registry/releases) lists the sha256 of every file in `SHA256SUMS`, and carries a build provenance attestation that the release workflow signed. To check a binary you download yourself, such as `aireg-linux-amd64`, compare it with `SHA256SUMS`, then verify its attestation with the [GitHub CLI](https://cli.github.com/):
 
 ```bash
-gh release download --repo atlanai/ai-registry \
+gh release download --repo atlan-oss/ai-registry \
   --pattern aireg-linux-amd64 --pattern SHA256SUMS --pattern 'aireg-*.sigstore.json'
 grep ' aireg-linux-amd64$' SHA256SUMS | sha256sum -c -
-gh attestation verify aireg-linux-amd64 --repo atlanai/ai-registry \
-  --signer-workflow atlanai/ai-registry/.github/workflows/release.yml
+gh attestation verify aireg-linux-amd64 --repo atlan-oss/ai-registry \
+  --signer-workflow atlan-oss/ai-registry/.github/workflows/release.yml
 ```
 
-`gh release download` takes the latest release; pass its tag, such as `aireg-v0.1.0`, for another. On macOS, use `shasum -a 256 -c -` in place of `sha256sum -c -`. To verify without asking GitHub for the attestation, add `--bundle` with the release's `aireg-<version>.sigstore.json`, which holds the same attestation.
+`gh release download` takes the latest release; pass its tag, such as `aireg-v0.1.17`, for another. On macOS, use `shasum -a 256 -c -` in place of `sha256sum -c -`. To verify without asking GitHub for the attestation, add `--bundle` with the release's `aireg-<version>.sigstore.json`, which holds the same attestation.
+
+Releases up to 0.1.16 were signed before the repository moved from `atlanai` to `atlan-oss`. To verify one of those, add `--bundle` and use `atlanai/ai-registry` in both `--repo` and `--signer-workflow` of `gh attestation verify`.
 
 ## Create your first registry
 
