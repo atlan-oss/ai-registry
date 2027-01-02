@@ -131,7 +131,7 @@ JSON output: `{"ok": true, "data": {"root": "...", "added": [...], "moved": [...
 Checks a registry against the file spec and reports every problem it finds, each with how to fix it. It checks that:
 
 - `registry.json` can be read, lists the `files` capability, and has a `blob_url` that stays inside the registry, and `index.json` is current
-- `registry.json`, `index.json`, each `versions.json` and each `artifact.json` satisfy their [file spec schemas](https://github.com/atlanai/ai-registry/tree/main/spec/schemas), and each `artifact.json` names the kind, namespace, name and version of the folder it is in
+- `registry.json`, `index.json`, each `versions.json` and each `artifact.json` satisfy their [file spec schemas](https://github.com/atlan-oss/ai-registry/tree/main/spec/schemas), and each `artifact.json` names the kind, namespace, name and version of the folder it is in
 - `index.json` lists each artifact once and each `versions.json` lists each version once
 - `index.json` and each `versions.json` agree on every artifact's `latest` and digest, every artifact `index.json` lists has a `versions.json`, each `versions.json` names the folder it is in, and `latest` is the newest active release
 - every version a `versions.json` lists, yanked or not, still has its folder
