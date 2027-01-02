@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { readFile, readlink, stat } from "node:fs/promises";
+import { readFile, readlink, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect } from "vitest";
 import { launchArgv } from "#core/release/launch.ts";
 import { currentLink, shimPath, versionBin } from "#core/release/layout.ts";
 import { test } from "#test/kit/fixtures.ts";
-import { installBinary, installedVersion } from "./install.ts";
+import { installBinaryFrom, installedVersion, withStagingFolder } from "./install.ts";
 
 /** The announcement proves the kernel has exec'd this inode before the replacement lands. */
 function blockingScript(version: string): Uint8Array {
@@ -13,6 +14,19 @@ function blockingScript(version: string): Uint8Array {
 
 function versionScript(version: string): Uint8Array {
   return new TextEncoder().encode(`#!/bin/sh\necho "${version}"\n`);
+}
+
+async function installBinary(
+  version: string,
+  bytes: Uint8Array,
+  env: NodeJS.ProcessEnv,
+): Promise<string> {
+  await withStagingFolder(env, async (folder) => {
+    const staged = join(folder, "staged");
+    await writeFile(staged, bytes);
+    await installBinaryFrom(version, staged, env);
+  });
+  return versionBin(version, env);
 }
 
 function run(

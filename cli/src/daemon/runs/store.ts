@@ -9,12 +9,14 @@ import { isMissing } from "#core/fs/path.ts";
 import { DATABASE_FILE } from "#core/product.ts";
 import {
   EMPTY_RUN_COUNTS,
+  isActive,
   isRunTrigger,
   type RunCounts,
   RunErrorCode,
   type RunEvent,
   RunEventType,
   type RunRecord,
+  type RunState,
 } from "#core/run/model.ts";
 import {
   type AppendRunEvent,
@@ -25,7 +27,8 @@ import {
   type RunStore,
 } from "#core/run/store.ts";
 import { stateDir } from "#core/store/paths.ts";
-import { toCounts, toEvent, toRun } from "./store-rows.ts";
+import type { RunScheduling } from "./failure.ts";
+import { toCounts, toEvent, toRun, toScheduling } from "./store-rows.ts";
 import {
   ACTIVE,
   RUN_EVENTS_PER_ACCOUNT,
@@ -65,6 +68,9 @@ const COUNTS_SELECT = `
   FROM run_events
   WHERE event_type = '${RunEventType.ItemSettled}'`;
 
+/** The ids as one JSON parameter: a `?` for each would keep a prepared statement per list length. */
+const RUN_ID_LISTED = "run_id IN (SELECT value FROM json_each(?))";
+
 function encoded(value: unknown): string {
   return JSON.stringify(value ?? {});
 }
@@ -88,6 +94,12 @@ export class SqliteRunStore implements RunStore {
   readonly #database: DatabaseSync;
   readonly #statements = new Map<string, StatementSync>();
   readonly #sequences = new Map<string, number>();
+  /**
+   * A finished run records no more items, so its counts are read once. The scheduler
+   * reads the recent runs of every job each second, and counting their items again
+   * each time kept the daemon's one thread busy.
+   */
+  readonly #settledCounts = new Map<string, RunCounts>();
 
   private constructor(database: DatabaseSync) {
     this.#database = database;
@@ -153,6 +165,7 @@ export class SqliteRunStore implements RunStore {
       this.#prepare("DELETE FROM runs WHERE job_id = ?").run(id);
     }
     if (stale.length > 0) {
+      this.#settledCounts.clear();
       this.#reclaim();
       this.#checkpoint("TRUNCATE");
     }
@@ -182,7 +195,12 @@ export class SqliteRunStore implements RunStore {
         eventType: RunEventType.Finished,
         ...(result.errorCode === undefined ? {} : { errorCode: result.errorCode }),
         retryable: result.retryable === true,
-        data: { state: result.state },
+        // On the event rather than a column, so a daemon of another version reads the same file.
+        data: {
+          state: result.state,
+          ...(result.lockDigest === undefined ? {} : { lockDigest: result.lockDigest }),
+          ...(result.notBeforeMs === undefined ? {} : { notBeforeMs: result.notBeforeMs }),
+        },
       });
       const record = this.get(id) as RunRecord;
       this.#prune(record);
@@ -208,20 +226,21 @@ export class SqliteRunStore implements RunStore {
 
   list(query: RunQuery = {}): RunRecord[] {
     const limit = Math.min(Math.max(query.limit ?? 50, 1), MAX_PAGE_SIZE);
+    // Only the filters given: an `? IS NULL OR` filter keeps SQLite from using an index,
+    // so every list read the whole table.
+    const filters = Object.entries({
+      job_id: query.jobId,
+      account_id: query.accountId,
+      state: query.state,
+    }).flatMap(([column, value]) => (value === undefined ? [] : [[column, value] as const]));
+    const where =
+      filters.length === 0
+        ? ""
+        : `WHERE ${filters.map(([column]) => `${column} = ?`).join(" AND ")}`;
     const rows = this.#prepare(
-      `SELECT ${RUN_COLUMNS} FROM runs
-         WHERE (? IS NULL OR job_id = ?) AND (? IS NULL OR account_id = ?)
-           AND (? IS NULL OR state = ?)
+      `SELECT ${RUN_COLUMNS} FROM runs ${where}
          ORDER BY requested_at_ms DESC, id DESC LIMIT ?`,
-    ).all(
-      scalar(query.jobId),
-      scalar(query.jobId),
-      scalar(query.accountId),
-      scalar(query.accountId),
-      scalar(query.state),
-      scalar(query.state),
-      limit,
-    ) as Row[];
+    ).all(...filters.map(([, value]) => value), limit) as Row[];
     return this.#hydrate(rows);
   }
 
@@ -253,6 +272,22 @@ export class SqliteRunStore implements RunStore {
       `SELECT ${EVENT_COLUMNS} FROM run_events WHERE run_id = ? ORDER BY seq DESC LIMIT 1`,
     ).get(runId);
     return row === undefined ? undefined : toEvent(row as Row);
+  }
+
+  /** By run id; a run that recorded none, or a value this daemon does not read, is left out. */
+  scheduling(runIds: readonly string[]): Map<string, RunScheduling> {
+    if (runIds.length === 0) return new Map();
+    const rows = this.#prepare(
+      `SELECT run_id, json_extract(data_json, '$.lockDigest') AS lock_digest,
+           json_extract(data_json, '$.notBeforeMs') AS not_before_ms
+         FROM run_events WHERE event_type = ? AND ${RUN_ID_LISTED}`,
+    ).all(RunEventType.Finished, JSON.stringify(runIds)) as Row[];
+    return new Map(
+      rows.flatMap((row) => {
+        const kept = toScheduling(row);
+        return Object.keys(kept).length === 0 ? [] : [[String(row.run_id), kept] as const];
+      }),
+    );
   }
 
   abandonActive(atMs: number): number {
@@ -299,6 +334,32 @@ export class SqliteRunStore implements RunStore {
       await dropOlderAside(path, to);
       return SqliteRunStore.#openAt(path);
     }
+  }
+
+  /**
+   * For a reader beside the daemon: never rebuilds, moves or writes the history, so another
+   * version's is refused rather than dropped. SQLite may still leave its -wal and -shm files.
+   */
+  static async openReadOnly(path: string): Promise<SqliteRunStore> {
+    const { DatabaseSync } = (await import(SQLITE_BUILTIN)) as typeof import("node:sqlite");
+    const database = new DatabaseSync(path, {
+      readOnly: true,
+      allowExtension: false,
+      enableDoubleQuotedStringLiterals: false,
+      timeout: BUSY_TIMEOUT_MS,
+    });
+    try {
+      const version = (database.prepare("PRAGMA user_version").get() as Row).user_version;
+      if (version !== RUN_SCHEMA_VERSION) {
+        throw new AiregError("Run history was written by another aireg version.", {
+          code: ErrorCode.Unavailable,
+        });
+      }
+    } catch (error) {
+      database.close();
+      throw error;
+    }
+    return new SqliteRunStore(database);
   }
 
   close(): void {
@@ -375,16 +436,26 @@ export class SqliteRunStore implements RunStore {
 
   #counts(runIds: readonly string[]): Map<string, RunCounts> {
     if (runIds.length === 0) return new Map();
-    const holes = runIds.map(() => "?").join(", ");
-    const rows = this.#prepare(`${COUNTS_SELECT} AND run_id IN (${holes}) GROUP BY run_id`).all(
-      ...runIds,
+    const rows = this.#prepare(`${COUNTS_SELECT} AND ${RUN_ID_LISTED} GROUP BY run_id`).all(
+      JSON.stringify(runIds),
     ) as Row[];
     return new Map(rows.map((row) => [String(row.run_id), toCounts(row)]));
   }
 
   #hydrate(rows: Row[]): RunRecord[] {
-    const counts = this.#counts(rows.map((row) => String(row.id)));
-    return rows.map((row) => toRun(row, counts.get(String(row.id)) ?? EMPTY_RUN_COUNTS));
+    const settled = (row: Row) => !isActive(row.state as RunState);
+    const kept = (row: Row) => (settled(row) ? this.#settledCounts.get(String(row.id)) : undefined);
+    const counts = this.#counts(
+      rows.filter((row) => kept(row) === undefined).map((row) => String(row.id)),
+    );
+    // Not from inside a transaction, which can still roll back.
+    const keep = !this.#database.isTransaction;
+    return rows.map((row) => {
+      const id = String(row.id);
+      const found = kept(row) ?? counts.get(id) ?? EMPTY_RUN_COUNTS;
+      if (keep && settled(row)) this.#settledCounts.set(id, found);
+      return toRun(row, found);
+    });
   }
 
   #event(runId: string, event: AppendRunEvent): RunEvent {
@@ -437,7 +508,7 @@ export class SqliteRunStore implements RunStore {
           ]
         : ["job_id = ?", run.jobId, RUN_HISTORY_PER_JOB, RUN_EVENTS_PER_JOB];
     // Never a run still going, one-off runs can overlap, nor the one finishing.
-    this.#prepare(
+    const pruned = this.#prepare(
       `DELETE FROM runs WHERE ${scope} AND NOT (${ACTIVE}) AND id != ? AND id NOT IN (
            SELECT id FROM (
              SELECT id,
@@ -446,8 +517,9 @@ export class SqliteRunStore implements RunStore {
              FROM runs WHERE ${scope}
              WINDOW newest AS (ORDER BY requested_at_ms DESC, id DESC)
            ) WHERE place = 1 OR (place <= ? AND events <= ?)
-         )`,
-    ).run(key, run.id, key, cap, budget);
+         ) RETURNING id`,
+    ).all(key, run.id, key, cap, budget) as { id: string }[];
+    for (const { id } of pruned) this.#settledCounts.delete(id);
     this.#reclaim();
   }
 

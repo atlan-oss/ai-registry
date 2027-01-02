@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { isWithin } from "#adapter/paths.ts";
 import { gte, parseVersion } from "#adapter/semver.ts";
 import type { OlderCliError } from "#core/engines.ts";
@@ -6,12 +6,19 @@ import { envName, isCI, isSet } from "#core/env.ts";
 import { AiregError } from "#core/errors.ts";
 import { canonical } from "#core/fs/realpath.ts";
 import { handOff } from "#core/process.ts";
+import { executableFile } from "#core/product.ts";
 import { runningEntry } from "#core/release/launch.ts";
 import { cliRoot, versionBin } from "#core/release/layout.ts";
 import { needsMinimumUpdate } from "#core/release/minimum.ts";
 import type { Printer } from "#core/term/printer.ts";
 import { isSourceVersion, VERSION } from "#core/version.ts";
-import { installBinary, installedAtLeast, pruneOld, switchTo } from "./install.ts";
+import {
+  installBinaryFrom,
+  installedAtLeast,
+  pruneOld,
+  switchTo,
+  withStagingFolder,
+} from "./install.ts";
 import {
   describeSize,
   downloadRelease,
@@ -78,10 +85,13 @@ export async function installRelease(
   failedDownload: (error: unknown) => unknown = (error) => error,
 ): Promise<void> {
   const timeoutMs = installTimeoutMs(downloadSize(release));
-  const bytes = await downloadRelease(release, $fetch, timeoutMs).catch((error: unknown) => {
-    throw failedDownload(error);
+  await withStagingFolder(env, async (folder) => {
+    const staged = join(folder, executableFile());
+    await downloadRelease(release, staged, $fetch, timeoutMs).catch((error: unknown) => {
+      throw failedDownload(error);
+    });
+    await installBinaryFrom(release.version, staged, env);
   });
-  await installBinary(release.version, bytes, env);
   await pruneOld(env);
 }
 
